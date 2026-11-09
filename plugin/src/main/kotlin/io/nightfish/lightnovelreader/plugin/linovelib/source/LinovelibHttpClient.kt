@@ -166,7 +166,7 @@ internal class LinovelibHttpClient(
                 // Search tickets are consumed by the server, including failed result attempts.
                 // Acquire cookies outside the request slot and repeat this for every retry.
                 val requestCookies = cookies()
-                val response = try {
+                val (response, retryDelay) = try {
                     executeSingleRequest(
                         url = url,
                         userAgent = userAgent,
@@ -212,12 +212,7 @@ internal class LinovelibHttpClient(
                     return DecodedResponse(response, html)
                 }
 
-                val retryDelay = LinovelibRequestPolicy.retryDelayMillis(
-                    statusCode = response.statusCode(),
-                    retryAfter = response.header("Retry-After"),
-                    attempt = attempt
-                )
-                if (retryDelay == null || attempt == LinovelibRequestPolicy.maxAttempts - 1) {
+                if (retryDelay == null) {
                     throw LinovelibHttpStatusException(response.statusCode(), response.url().toString())
                 }
                 diagnostics.info(
@@ -254,29 +249,11 @@ internal class LinovelibHttpClient(
         includeSessionCookies: Boolean,
         attempt: Int,
         availabilityCheck: Boolean
-    ): Connection.Response = requestCoordinator.execute(
+    ): AttemptResponse = requestCoordinator.execute(
         cooldownAfter = { result ->
-            // A final 429 still throttles subsequent resources after retries are exhausted.
-            if (attempt == LinovelibRequestPolicy.maxAttempts - 1 && result.getOrNull()?.statusCode() != 429) {
-                null
-            } else {
-                result.fold(
-                    onSuccess = { response ->
-                        LinovelibRequestPolicy.retryDelayMillis(
-                            statusCode = response.statusCode(),
-                            retryAfter = response.header("Retry-After"),
-                            attempt = attempt
-                        )
-                    },
-                    onFailure = { throwable ->
-                        if (throwable is IOException) {
-                            LinovelibRequestPolicy.networkRetryDelayMillis(attempt)
-                        } else {
-                            null
-                        }
-                    }
-                )
-            }
+            if (attempt < LinovelibRequestPolicy.maxAttempts - 1 && result.exceptionOrNull() is IOException) {
+                LinovelibRequestPolicy.networkRetryDelayMillis(attempt)
+            } else null
         }
     ) {
         try {
@@ -296,22 +273,37 @@ internal class LinovelibHttpClient(
                 .timeout(12_000)
             if (cacheControl) connection.header("Cache-Control", "no-cache")
             // Buffer within the request slot before publishing cookies or availability.
-            val response = withContext(Dispatchers.IO) { connection.execute().readFully() }
+            val hasRemainingAttempts = attempt < LinovelibRequestPolicy.maxAttempts - 1
+            val attemptResponse = withContext(Dispatchers.IO) {
+                val received = connection.execute()
+                val cooldown: Long?
+                val response = try {
+                    received.readFully()
+                } finally {
+                    // Apply a received cooldown before cancellation or a body error can discard the response.
+                    val status = received.statusCode()
+                    val retryAfter = received.header("Retry-After")
+                    cooldown = if (hasRemainingAttempts || status == 429) {
+                        LinovelibRequestPolicy.retryDelayMillis(status, retryAfter, attempt)
+                    } else {
+                        // A valid header still applies to other requests after the last attempt.
+                        LinovelibRequestPolicy.retryAfterDelayMillis(status, retryAfter)
+                    }
+                    cooldown?.let(requestCoordinator::scheduleCooldown)
+                }
+                AttemptResponse(response, if (hasRemainingAttempts) cooldown else null)
+            }
             currentCoroutineContext().ensureActive()
+            val response = attemptResponse.raw
             if (includeSessionCookies) sessionCookies.putAll(response.cookies())
             // Publish while this request still owns the slot. A late outer callback
             // must not overwrite the result of a newer request or availability check.
             if (diagnostics.isSuccessfulHttpStatus(response.statusCode())) {
                 offlineStateFlow.value = false
-            } else if (availabilityCheck) {
-                val retryDelay = LinovelibRequestPolicy.retryDelayMillis(
-                    response.statusCode(), response.header("Retry-After"), attempt
-                )
-                if (retryDelay == null || attempt == LinovelibRequestPolicy.maxAttempts - 1) {
-                    offlineStateFlow.value = true
-                }
+            } else if (availabilityCheck && attemptResponse.retryDelayMillis == null) {
+                offlineStateFlow.value = true
             }
-            response
+            attemptResponse
         } catch (throwable: Throwable) {
             throwable.rethrowIfCancellation()
             currentCoroutineContext().ensureActive()
@@ -321,6 +313,8 @@ internal class LinovelibHttpClient(
             throw throwable
         }
     }
+
+    private data class AttemptResponse(val raw: Connection.Response, val retryDelayMillis: Long?)
 
     private class DecodedResponse(val raw: Connection.Response, val html: String)
 

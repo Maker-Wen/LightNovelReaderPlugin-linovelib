@@ -20,6 +20,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.net.ProtocolException
 import java.net.ServerSocket
 import java.net.SocketException
 import java.net.URI
@@ -27,8 +28,10 @@ import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -119,6 +122,47 @@ class LinovelibStoredImageTest {
     }
 
     @Test
+    fun selfRedirectStopsAfterOneRequest() = runBlocking {
+        assertRedirectLoop("/a.gif")
+    }
+
+    @Test
+    fun redirectBackToAnEarlierUrlStopsAfterTwoRequests() = runBlocking {
+        assertRedirectLoop("/a.gif", "/b.gif")
+    }
+
+    @Test
+    fun exceedingTheRedirectLimitDoesNotReplayTheChain() = runBlocking {
+        LinovelibHttpTestSite { exchange ->
+            val hop = exchange.requestURI.path.removePrefix("/").removeSuffix(".gif").toInt()
+            exchange.responseHeaders.set("Location", "/${hop + 1}.gif")
+            exchange.sendResponseHeaders(302, -1)
+        }.use { site ->
+            val failure = runCatching { LinovelibImageStore.downloadImage("${site.host}/0.gif") }.exceptionOrNull()
+
+            assertTrue(failure is ProtocolException)
+            assertEquals("Too many image redirects", failure?.message)
+            assertEquals((0..20).map { "/$it.gif" }, site.requests.map { it.path })
+        }
+    }
+
+    private suspend fun assertRedirectLoop(vararg paths: String) {
+        LinovelibHttpTestSite { exchange ->
+            val index = paths.indexOf(exchange.requestURI.path)
+            check(index >= 0)
+            exchange.responseHeaders.set("Location", paths[(index + 1) % paths.size])
+            exchange.sendResponseHeaders(302, -1)
+        }.use { site ->
+            val failure = runCatching {
+                LinovelibImageStore.downloadImage("${site.host}${paths.first()}")
+            }.exceptionOrNull()
+
+            assertTrue(failure is ProtocolException)
+            assertEquals(paths.toList(), site.requests.map { it.path })
+        }
+    }
+
+    @Test
     fun redirectToCoolingHostWaitsAlongWithTheRetry() = runBlocking {
         withTimeout(5_000) {
             val firstLimitedAt = CompletableDeferred<Long>()
@@ -157,6 +201,11 @@ class LinovelibStoredImageTest {
                     assertEquals(listOf("/b.gif"), origin.requests.map { it.path })
                     assertEquals(2, targetAttempts.get())
                     assertEquals(3, target.requests.size)
+                    val originRequest = origin.requests.single()
+                    val redirectedRequest = target.requests.single { it.path == "/b.gif" }
+                    for (header in listOf("referer", "user-agent", "accept")) {
+                        assertEquals(originRequest.headers.getValue(header), redirectedRequest.headers[header])
+                    }
                     synchronized(targetArrivals) {
                         for (path in listOf("/a.gif", "/b.gif")) {
                             val elapsed = (targetArrivals.getValue(path) - limitedAt) / 1_000_000
@@ -243,28 +292,61 @@ class LinovelibStoredImageTest {
     }
 
     @Test
-    fun oversizedDownloadIsRejectedBeforeCachingAndLaterRequestRecovers() = runBlocking {
-        val body = "GIF89a".padEnd(15 * 1024 * 1024 + 1, 'x')
+    fun oversizedContentLengthRejectsResponseWithoutBodyOrRetry() = runBlocking {
+        val oversizedLength = 15 * 1024 * 1024 + 1
+        ImageServer {
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/gif\r\n" +
+                "Content-Length: $oversizedLength\r\n\r\n"
+        }.use { server ->
+            val failure = runCatching { LinovelibImageStore.downloadImage(server.url) }.exceptionOrNull()
+
+            assertTrue(failure is IOException)
+            assertEquals("Image response was too large", failure?.message)
+            assertEquals(1, server.requests.get())
+        }
+    }
+
+    @Test
+    fun oversizedFixedLengthImageIsRejectedOnceAndLaterRequestRecovers() = runBlocking {
+        assertOversizedImageIsRejectedOnceAndLaterRequestRecovers(chunked = false)
+    }
+
+    @Test
+    fun oversizedChunkedImageIsRejectedOnceAndLaterRequestRecovers() = runBlocking {
+        assertOversizedImageIsRejectedOnceAndLaterRequestRecovers(chunked = true)
+    }
+
+    private suspend fun assertOversizedImageIsRejectedOnceAndLaterRequestRecovers(chunked: Boolean) {
+        val gif = Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==")
+        val oversizedImage = gif.copyOf(15 * 1024 * 1024 + 1)
+        val serveOversizedImage = AtomicBoolean(true)
         val directory = Files.createTempDirectory("linovelib-image-limit").toFile()
         val failures = mutableListOf<Throwable>()
         try {
-            ImageServer { attempt -> response(200, if (attempt <= 2) body else "GIF89a") }.use { server ->
+            LinovelibHttpTestSite { exchange ->
+                val oversized = serveOversizedImage.get()
+                val body = if (oversized) oversizedImage else gif
+                exchange.responseHeaders.set("Content-Type", "image/gif")
+                exchange.sendResponseHeaders(200, if (oversized && chunked) 0L else body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }.use { site ->
                 val store = LinovelibImageStore(
                     directory = directory,
-                    downloader = { LinovelibImageStore.downloadImage(server.url) },
+                    downloader = { LinovelibImageStore.downloadImage("${site.host}/image.gif") },
                     diagnostics = LinovelibDiagnostics { _, _, _, failure -> failure?.let(failures::add) }
                 )
                 val blocks = listOf(ParsedContentBlock.Image("https://img.readpai.com/size-limit.gif"))
 
                 assertTrue(store.localize(blocks).isEmpty())
-                assertEquals(2, server.requests.get())
+                assertEquals(1, site.requests.size)
                 assertTrue(directory.listFiles().orEmpty().isEmpty())
                 assertTrue(failures.single() is IOException)
                 assertEquals("Image response was too large", failures.single().message)
 
+                serveOversizedImage.set(false)
                 val recovered = store.localize(blocks).single() as ParsedContentBlock.Image
-                assertArrayEquals("GIF89a".toByteArray(), File(URI(recovered.url)).readBytes())
-                assertEquals(3, server.requests.get())
+                assertArrayEquals(gif, File(URI(recovered.url)).readBytes())
+                assertEquals(2, site.requests.size)
             }
         } finally {
             directory.deleteRecursively()

@@ -12,11 +12,11 @@ import org.junit.Test
 
 class LinovelibImageCooldownTest {
     @Test
-    fun normalizesHostnamesAndIsolatesDistinctHosts() {
+    fun ignoresHostnameCaseAndIsolatesDistinctHosts() {
         var now = 10_000L
         val cooldown = LinovelibImageCooldown { now }
 
-        cooldown.postpone("IMG.ReadPai.COM.", 3_000)
+        cooldown.postpone("IMG.ReadPai.COM", 3_000)
         now += 250
 
         assertEquals(2_750L, cooldown.remainingMillis("img.readpai.com"))

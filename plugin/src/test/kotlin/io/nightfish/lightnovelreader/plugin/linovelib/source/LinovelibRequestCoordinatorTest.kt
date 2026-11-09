@@ -8,9 +8,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
@@ -97,6 +99,14 @@ class LinovelibRequestCoordinatorTest {
 
         val elapsed = System.currentTimeMillis() - startedAt
         assertTrue("Next request entered after only ${elapsed}ms", elapsed >= 100)
+    }
+
+    @Test
+    fun `very long cooldown does not overflow or prevent cancellation`() = runBlocking {
+        val coordinator = LinovelibRequestCoordinator(0) { 1_000L }
+        coordinator.execute(cooldownAfter = { Long.MAX_VALUE }) { Unit }
+
+        assertNull(withTimeoutOrNull(100) { coordinator.execute { "Unexpected request" } })
     }
 
     @Test

@@ -81,10 +81,9 @@ internal class LinovelibImageStore(
                 try {
                     return pending.await()
                 } catch (_: CancellationException) {
-                    // An active caller can take over if only the download owner was cancelled.
-                    currentCoroutineContext().ensureActive()
+                    // The next iteration lets an active waiter take over.
+                    continue
                 }
-                continue
             }
 
             val outcome = runCatching { loadOrDownload(url) }
@@ -149,12 +148,17 @@ internal class LinovelibImageStore(
         private class ImageHttpException(val statusCode: Int, val host: String) :
             IOException("Image server returned HTTP $statusCode")
 
+        private class ImageTooLargeException : IOException("Image response was too large")
+
+        private class ImageRedirectException(message: String) : ProtocolException(message)
+
         internal suspend fun downloadImage(url: String): DownloadedLinovelibImage {
             var attempt = 0
             while (true) {
                 try {
                     return withContext(Dispatchers.IO) { executeDownload(url, attempt) }
                 } catch (throwable: IOException) {
+                    if (throwable is ImageTooLargeException || throwable is ImageRedirectException) throw throwable
                     if (throwable is ImageHttpException &&
                         LinovelibRequestPolicy.retryDelayMillis(throwable.statusCode, null, attempt) == null
                     ) throw throwable
@@ -171,6 +175,7 @@ internal class LinovelibImageStore(
 
         private suspend fun executeDownload(initialUrl: String, attempt: Int): DownloadedLinovelibImage {
             var url = URL(initialUrl)
+            val visitedUrls = mutableSetOf(url.redirectKey())
             repeat(MAX_REDIRECTS + 1) {
                 val connection = url.openConnection() as HttpURLConnection
                 try {
@@ -186,6 +191,7 @@ internal class LinovelibImageStore(
                         hostCooldowns.postpone(url.host, retryAfterMillis(connection, attempt))
                     }
                     if (status in 200..299) {
+                        if (connection.contentLengthLong > MAX_IMAGE_BYTES) throw ImageTooLargeException()
                         val bytes = connection.inputStream.buffered().use(::readLimited)
                         return DownloadedLinovelibImage(bytes, connection.contentType.orEmpty())
                     }
@@ -193,6 +199,7 @@ internal class LinovelibImageStore(
                     if (location != null) {
                         val target = URL(url, location)
                         if (target.protocol == url.protocol) {
+                            if (!visitedUrls.add(target.redirectKey())) throw ImageRedirectException("Image redirect loop")
                             // Check the actual target hostname before issuing the next GET.
                             url = target
                             return@repeat
@@ -203,8 +210,10 @@ internal class LinovelibImageStore(
                     connection.disconnect()
                 }
             }
-            throw ProtocolException("Too many image redirects")
+            throw ImageRedirectException("Too many image redirects")
         }
+
+        private fun URL.redirectKey(): String = toExternalForm().substringBefore('#')
 
         private fun retryAfterMillis(connection: HttpURLConnection, attempt: Int): Long {
             val value = connection.getHeaderField("Retry-After")?.trim().orEmpty()
@@ -224,7 +233,7 @@ internal class LinovelibImageStore(
                 val count = input.read(buffer)
                 if (count < 0) break
                 if (output.size() + count > MAX_IMAGE_BYTES) {
-                    throw IOException("Image response was too large")
+                    throw ImageTooLargeException()
                 }
                 output.write(buffer, 0, count)
             }

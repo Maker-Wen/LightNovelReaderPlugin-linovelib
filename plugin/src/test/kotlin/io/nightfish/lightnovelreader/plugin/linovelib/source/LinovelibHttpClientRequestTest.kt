@@ -3,6 +3,7 @@ package io.nightfish.lightnovelreader.plugin.linovelib.source
 import com.sun.net.httpserver.HttpExchange
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
@@ -10,6 +11,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.URLDecoder
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -195,6 +201,96 @@ class LinovelibHttpClientRequestTest {
     }
 
     @Test
+    fun `429 and 503 use the same Retry After date delay for cooldown and retry`() = runBlocking {
+        val httpDate = DateTimeFormatter.ofPattern("EEE, dd MMM uuuu HH:mm:ss 'GMT'", Locale.US)
+            .withZone(ZoneOffset.UTC)
+        for (status in listOf(429, 503)) {
+            val retryAtMillis = AtomicLong()
+            val retriedAtMillis = AtomicLong()
+            val statusLoggedAtMillis = AtomicLong()
+            val retryDelays = CopyOnWriteArrayList<Long>()
+            LinovelibHttpTestSite { exchange ->
+                if (retryAtMillis.get() == 0L) {
+                    val retryAt = Instant.now().plusMillis(2_500L).truncatedTo(ChronoUnit.SECONDS)
+                    retryAtMillis.set(retryAt.toEpochMilli())
+                    exchange.responseHeaders.add("Retry-After", httpDate.format(retryAt))
+                    exchange.respond(status)
+                } else {
+                    retriedAtMillis.set(System.currentTimeMillis())
+                    exchange.respond(200, "Recovered")
+                }
+            }.use { site ->
+                val client = LinovelibHttpClient(
+                    host = site.host,
+                    diagnostics = LinovelibDiagnostics { _, _, message, _ ->
+                        when {
+                            message.startsWith("HTTP_STATUS_ERROR ") -> {
+                                statusLoggedAtMillis.set(System.currentTimeMillis())
+                                // A slow status log must not shorten the delay already used for cooldown.
+                                Thread.sleep(200)
+                            }
+                            message.startsWith("HTTP_RETRY ") ->
+                                retryDelays += message.substringAfter("delayMs=").substringBefore(' ').toLong()
+                        }
+                    },
+                    requestCoordinator = LinovelibRequestCoordinator(minimumRequestIntervalMillis = 0)
+                )
+                withTimeout(5_000) {
+                    assertEquals("Recovered", client.loadHtml("${site.host}/resource"))
+                }
+                assertEquals(listOf("/resource", "/resource"), site.requests.map { it.path })
+                // Allow for granularity between the wall clock and the coordinator's monotonic clock.
+                assertTrue(
+                    "HTTP $status retry arrived at ${retriedAtMillis.get()} before ${retryAtMillis.get()}",
+                    retriedAtMillis.get() >= retryAtMillis.get() - 20L
+                )
+                val retryDelay = retryDelays.single()
+                assertTrue("HTTP $status used a delay of $retryDelay ms", retryDelay in 1_001L..2_500L)
+                assertTrue(
+                    "HTTP $status recalculated the date after the status log",
+                    statusLoggedAtMillis.get() + retryDelay >= retryAtMillis.get() - 20L
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `429 and 503 preserve a final Retry After longer than sixty seconds`() = runBlocking {
+        for (status in listOf(429, 503)) {
+            val attempts = AtomicInteger()
+            val clock = AtomicLong(1_000_000L)
+            LinovelibHttpTestSite { exchange ->
+                if (exchange.requestURI.path == "/limited") {
+                    exchange.responseHeaders.add("Retry-After", if (attempts.incrementAndGet() == 4) "120" else "0")
+                    exchange.respond(status)
+                } else {
+                    exchange.respond(200, "Next resource")
+                }
+            }.use { site ->
+                val client = LinovelibHttpClient(
+                    host = site.host, diagnostics = LinovelibDiagnostics { _, _, _, _ -> },
+                    requestCoordinator = LinovelibRequestCoordinator(0, clock::get)
+                )
+                withTimeout(5_000) {
+                    val failure = runCatching { client.loadHtml("${site.host}/limited") }.exceptionOrNull()
+                    assertTrue(failure is LinovelibHttpStatusException)
+                    assertEquals("HTTP $status for ${site.host}/limited", failure?.message)
+                    assertEquals(4, attempts.get())
+
+                    clock.addAndGet(60_000L)
+                    assertNull(withTimeoutOrNull(300) { client.loadHtml("${site.host}/next") })
+                    assertEquals("HTTP $status let a new request through at 60 seconds", 4, site.requests.size)
+
+                    clock.addAndGet(60_000L)
+                    assertEquals("Next resource", client.loadHtml("${site.host}/next"))
+                }
+                assertEquals(listOf("/limited", "/limited", "/limited", "/limited", "/next"), site.requests.map { it.path })
+                assertFalse(client.isOffLineFlow.value)
+            }
+        }
+    }
+
+    @Test
     fun `ordinary and chapter requests preserve their headers and merge response cookies`() = runBlocking {
         LinovelibHttpTestSite { exchange ->
             when (exchange.requestURI.path) {
@@ -316,7 +412,7 @@ class LinovelibHttpClientRequestTest {
 
     @Test
     fun `only the final failed probe publishes offline and a successful request recovers it`() = runBlocking {
-        for (status in listOf(404, 429, 500)) {
+        for (status in listOf(404, 429, 500, 503)) {
             val rootStatus = AtomicInteger(status)
             val observedStates = CopyOnWriteArrayList<Boolean>()
             lateinit var client: LinovelibHttpClient

@@ -38,7 +38,7 @@ internal class LinovelibImageCooldown(
         }
     }
 
-    private fun hostKey(host: String): String = host.lowercase().removeSuffix(".")
+    private fun hostKey(host: String): String = host.lowercase()
 
     private companion object {
         val startedAtNanos = System.nanoTime()

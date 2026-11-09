@@ -4,17 +4,20 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.TimeSource
 
 internal class LinovelibRequestCoordinator(
     private val minimumRequestIntervalMillis: Long = LinovelibRequestPolicy.minimumRequestIntervalMillis,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = TimeSource.Monotonic.markNow().let { start ->
+        { start.elapsedNow().inWholeMilliseconds }
+    }
 ) {
     private val nextTicket = AtomicLong(0L)
     private val servingTicket = AtomicLong(0L)
     private val cancelledTickets = mutableSetOf<Long>()
     private val ticketLock = Any()
     private val stateLock = Any()
-    private var lastRequestStartedAtMillis = 0L
+    private var lastRequestStartedAtMillis: Long? = null
     private var blockedUntilMillis = 0L
 
     suspend fun <T> execute(
@@ -25,16 +28,19 @@ internal class LinovelibRequestCoordinator(
         try {
             awaitRequestWindow()
             val result = runCatching { block() }
-            cooldownAfter(result)?.takeIf { it > 0L }?.let(::scheduleCooldown)
+            cooldownAfter(result)?.let(::scheduleCooldown)
             return result.getOrThrow()
         } finally {
             releaseRequestSlot()
         }
     }
 
-    private fun scheduleCooldown(delayMillis: Long) {
+    fun scheduleCooldown(delayMillis: Long) {
+        if (delayMillis <= 0L) return
         synchronized(stateLock) {
-            blockedUntilMillis = maxOf(blockedUntilMillis, clock() + delayMillis)
+            val now = clock()
+            val deadline = now + delayMillis.coerceAtMost(Long.MAX_VALUE - now)
+            blockedUntilMillis = maxOf(blockedUntilMillis, deadline)
         }
     }
 
@@ -87,11 +93,9 @@ internal class LinovelibRequestCoordinator(
     }
 
     private fun requestWaitMillis(now: Long): Long {
-        val intervalDelay = LinovelibRequestPolicy.requestDelayMillis(
-            lastRequestStartedAtMillis,
-            now,
-            minimumRequestIntervalMillis
-        )
+        val intervalDelay = lastRequestStartedAtMillis?.let {
+            LinovelibRequestPolicy.requestDelayMillis(it, now, minimumRequestIntervalMillis)
+        } ?: 0L
         val cooldownDelay = blockedUntilMillis - now
         return maxOf(intervalDelay, cooldownDelay)
     }

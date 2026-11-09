@@ -30,6 +30,8 @@
 
 同一数据源内，相同图片 URL 的并发调用共享一次文件读取或下载。下载方负责验证图片和原子落盘，等待方复用已保存的文件。失败后允许再次加载，下载方取消时仍在等待的调用可以接管。磁盘缓存继续使用 URL 的 SHA-256 作为文件名。
 
+插图响应声明的长度超过 15 MiB 时，插件在读取正文前结束下载。读取过程中发现超限时也立即结束，这两种情况都跳过本次自动重试。发现重定向循环或超过跳转上限时同样结束本次下载。
+
 图片下载收到 HTTP 429 时，按响应域名共享 `Retry-After` 冷却。响应头支持秒数或 HTTP 日期，无法读取时沿用 429 的退避值。每次新请求、重试和同协议重定向都在发送前检查目标域名。已发出的请求正常结束，冷却按仍有效的最长等待时间计算，最后一次尝试收到 429 也会更新冷却。
 
 ## 分页会话
@@ -53,6 +55,8 @@ Map getter 的成本是 O(已登记定义数)，只创建轻量对象，不启�
 `LinovelibHttpClient` 提供普通页面、章节、关键词搜索和首页探活入口。章节与搜索返回最终 URL 和 HTML。搜索直达书籍与重定向识别由 `LinovelibSearchProvider` 负责，列表页识别由 Parser 统一处理。
 
 [RequestPolicy](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibRequestPolicy.kt) 定义重试和退避，[RequestCoordinator](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibRequestCoordinator.kt) 负责串行请求、间隔、冷却和取消释放。协调单位是一次 HTTP 请求尝试；普通请求的 Cookie 合并、连接执行与写回都在该执行区间内，避免并发请求丢失或覆盖会话 Cookie。
+
+网页请求收到 429 或 503 时，合法的 `Retry-After` 支持秒数和 HTTP 日期。等待使用单调时钟，按响应指定的时间执行，最后一次失败收到的等待时间也适用于后续网页请求。响应头缺失或无效时，继续使用原有退避规则。
 
 启动探活和推荐共享首页请求，文库预览和默认展开首屏共享同一文库 URL。每个数据源实例只为这两个 URL 合并在途请求，并从有效 HTML 取回时缓存 15 秒。显式离线重试跳过已有缓存，可以等待同 URL 的在途请求。其他筛选、后续页、搜索和正文继续各走原有请求路径。
 
