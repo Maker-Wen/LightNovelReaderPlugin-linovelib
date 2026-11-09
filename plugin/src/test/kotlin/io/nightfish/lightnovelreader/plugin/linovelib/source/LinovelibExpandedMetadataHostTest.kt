@@ -19,14 +19,14 @@ class LinovelibExpandedMetadataHostTest {
             val first = CompletableDeferred<Unit>()
             val page = LinovelibLinkedExpandedPageDataSource(
                 "Books", "${LinovelibUrls.HOST}/wenku/lastupdate_0_0_0_0_0_0_0_1_0.html",
-                htmlLoader = { url ->
+                loadPage = testListPageLoader { url ->
                     val (id, title) = when {
                         url.endsWith("_2_0.html") -> "1" to "Updated duplicate"
                         url.endsWith("_3_0.html") -> "2" to "Second"
                         else -> "1" to "First"
                     }
                     """<a class="book-layout" href="/novel/$id.html"><span class="book-title">$title</span></a><div id="pagelink"><a class="last">3</a></div>"""
-                }, parser = LinovelibHtmlParser(), metadata = metadata
+                }, metadata = metadata
             )
             val ids = mutableListOf<String>()
             val collector = launch {
@@ -51,7 +51,9 @@ class LinovelibExpandedMetadataHostTest {
         val provider = LinovelibExplorePageProvider(
             htmlLoader = { requested += it; "<ol class=\"book-ol\"></ol>" },
             parser = LinovelibHtmlParser(),
-            searchRelated = { searched += it; flowOf(SearchResult.End()) }, metadata = metadata
+            searchRelated = { searched += it; flowOf(SearchResult.End()) },
+            metadata = metadata,
+            loadHomepageRows = { error("Unexpected homepage load") }
         )
         val book = ParsedExploreBook("1", "Book", "", "").toParsedBookInformation()
         metadata.rememberBook(book.copy(relatedLinks = mapOf("Tag" to "${LinovelibUrls.HOST}/wenku/known/1.html")))
@@ -64,7 +66,7 @@ class LinovelibExpandedMetadataHostTest {
         provider.exploreExpandedPageDataSourceMap.getValue(id).getResultFlow().toList()
         val unknownId = provider.registerRelatedPage("Unknown")
         provider.exploreExpandedPageDataSourceMap.getValue(unknownId).getResultFlow().toList()
-        assertEquals(List(2) { "${LinovelibUrls.HOST}/wenku/known/1.html" }, requested)
+        assertEquals(listOf("${LinovelibUrls.HOST}/wenku/known/1.html"), requested)
         assertEquals(listOf("Unknown"), searched)
     }
 }

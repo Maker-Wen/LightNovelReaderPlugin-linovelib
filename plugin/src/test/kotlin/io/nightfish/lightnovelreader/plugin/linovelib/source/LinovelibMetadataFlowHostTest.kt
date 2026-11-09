@@ -153,8 +153,13 @@ class LinovelibMetadataFlowHostTest {
         assertEquals("${LinovelibUrls.HOST}/author/a.html", metadata.relatedTarget("作者：Author"))
     }
 
-    private fun exploreProvider(html: String, metadata: LinovelibMetadataStore) =
-        LinovelibExplorePageProvider({ html }, LinovelibHtmlParser(), { flowOf(SearchResult.End()) }, metadata = metadata)
+    private fun exploreProvider(html: String, metadata: LinovelibMetadataStore): LinovelibExplorePageProvider {
+        val parser = LinovelibHtmlParser()
+        return LinovelibExplorePageProvider(
+            { html }, parser, { flowOf(SearchResult.End()) }, metadata = metadata,
+            loadHomepageRows = { parser.parseExploreRows(html) }
+        )
+    }
 
     private fun exploreHtml(tab: String, books: String, title: String = "Books", expandedUrl: String? = null): String {
         val moreLink = expandedUrl?.let { "<a class=\"module-header-btn\" href=\"$it\">More</a>" }.orEmpty()

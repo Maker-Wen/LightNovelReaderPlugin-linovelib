@@ -40,7 +40,8 @@ class LinovelibPaginationSessionHostTest {
                 },
                 parser = LinovelibHtmlParser(),
                 searchRelated = { flowOf(SearchResult.End()) },
-                metadata = LinovelibMetadataStore()
+                metadata = LinovelibMetadataStore(),
+                loadHomepageRows = { error("Unexpected homepage load") }
             )
             val first = provider.exploreExpandedPageDataSourceMap.getValue(LinovelibExplorePageProvider.WENKU_PAGE_ID)
             val firstRegion = first.filters.first() as SingleChoiceFilter
@@ -88,11 +89,11 @@ class LinovelibPaginationSessionHostTest {
             val requested = mutableListOf<String>()
             val page = LinovelibLinkedExpandedPageDataSource(
                 displayTag = "文库", targetUrl = "$HOST/wenku/",
-                htmlLoader = { url ->
+                loadPage = testListPageLoader { url ->
                     requested += url
                     listPage(if (url.endsWith("_2_0.html")) "200" else "100")
                 },
-                parser = LinovelibHtmlParser(), filters = filters.filters, filteredUrl = { filters.url() },
+                filters = filters.filters, filteredUrl = { filters.url() },
                 metadata = LinovelibMetadataStore()
             )
             val flow = page.getResultFlow()
@@ -142,8 +143,7 @@ class LinovelibPaginationSessionHostTest {
             val page = LinovelibLinkedExpandedPageDataSource(
                 displayTag = "排行",
                 targetUrl = "$HOST/top/weekvisit/1.html",
-                parser = LinovelibHtmlParser(),
-                htmlLoader = { url ->
+                loadPage = testListPageLoader { url ->
                     requested += url
                     listPage(if (url.endsWith("/2.html")) "200" else "100")
                 },
@@ -193,8 +193,7 @@ class LinovelibPaginationSessionHostTest {
             val newResults = Channel<SearchResult>(Channel.UNLIMITED)
             val page = LinovelibLinkedExpandedPageDataSource(
                 displayTag = "排行", targetUrl = "$HOST/top/weekvisit/1.html",
-                parser = LinovelibHtmlParser(),
-                htmlLoader = { url ->
+                loadPage = testListPageLoader { url ->
                     requested += url
                     if (requested.size == 1) {
                         oldRequestStarted.complete(Unit)
@@ -240,12 +239,11 @@ class LinovelibPaginationSessionHostTest {
                 var firstAttempt = true
                 val page = LinovelibLinkedExpandedPageDataSource(
                     displayTag = "排行", targetUrl = "$HOST/top/weekvisit/1.html",
-                    parser = LinovelibHtmlParser(),
                     filteredUrl = {
                         if (firstAttempt && cancelInSnapshot) throw CancellationException("Snapshot cancelled")
                         "$HOST/top/weekvisit/1.html"
                     },
-                    htmlLoader = {
+                    loadPage = testListPageLoader {
                         if (firstAttempt) throw CancellationException("Request cancelled")
                         listPage("100", lastPage = 1)
                     },

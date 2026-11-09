@@ -18,14 +18,14 @@ class LinovelibRelatedSearchHostTest {
         val requested = mutableListOf<String>()
         val page = LinovelibLinkedExpandedPageDataSource(
             "Books", LinovelibUrls.wenku(LinovelibUrls.HOST, "lastupdate", 1),
-            htmlLoader = { url ->
+            loadPage = testListPageLoader { url ->
                 requested += url
                 when (requested.size) {
                     1 -> linkedListHtml("1", 3)
                     2 -> linkedListHtml(null, 1)
                     else -> linkedListHtml("2", 1)
                 }
-            }, parser = LinovelibHtmlParser(),
+            },
             metadata = LinovelibMetadataStore()
         )
 
@@ -47,10 +47,10 @@ class LinovelibRelatedSearchHostTest {
         val requested = mutableListOf<String>()
         val page = LinovelibLinkedExpandedPageDataSource(
             "Books", LinovelibUrls.wenku(LinovelibUrls.HOST, "lastupdate", 1),
-            htmlLoader = { url ->
+            loadPage = testListPageLoader { url ->
                 requested += url
                 linkedListHtml(requested.size.toString(), if (requested.size == 1) 2 else 9)
-            }, parser = LinovelibHtmlParser(),
+            },
             metadata = LinovelibMetadataStore()
         )
 
@@ -72,8 +72,7 @@ class LinovelibRelatedSearchHostTest {
         val requested = mutableListOf<String>()
         val page = LinovelibLinkedExpandedPageDataSource(
             "Books", target,
-            htmlLoader = { requested += it; linkedListHtml("1", 20) },
-            parser = LinovelibHtmlParser(),
+            loadPage = testListPageLoader { requested += it; linkedListHtml("1", 20) },
             metadata = LinovelibMetadataStore()
         )
 
@@ -91,8 +90,7 @@ class LinovelibRelatedSearchHostTest {
             val requested = mutableListOf<String>()
             val page = LinovelibLinkedExpandedPageDataSource(
                 "Books", target,
-                htmlLoader = { requested += it; linkedListHtml("1", lastPage) },
-                parser = LinovelibHtmlParser(),
+                loadPage = testListPageLoader { requested += it; linkedListHtml("1", lastPage) },
                 metadata = LinovelibMetadataStore()
             )
 
@@ -128,7 +126,10 @@ class LinovelibRelatedSearchHostTest {
             },
             parser = parser, diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
         )
-        val explore = LinovelibExplorePageProvider({ error("No known list link") }, parser, search::searchRelated, metadata = LinovelibMetadataStore())
+        val explore = LinovelibExplorePageProvider(
+            { error("No known list link") }, parser, search::searchRelated, metadata = LinovelibMetadataStore(),
+            loadHomepageRows = { error("Unexpected homepage load") }
+        )
         val pageId = explore.registerRelatedPage("作者：\u3000 Author")
         val page = explore.exploreExpandedPageDataSourceMap.getValue(pageId)
 
@@ -210,7 +211,7 @@ class LinovelibRelatedSearchHostTest {
             val requested = mutableListOf<String>()
             val page = LinovelibLinkedExpandedPageDataSource(
                 "文库", LinovelibUrls.wenku(LinovelibUrls.HOST, "lastupdate", 1),
-                htmlLoader = { url ->
+                loadPage = testListPageLoader { url ->
                     requested += url
                     if (requested.size == failedPage) {
                         "<html><body><h1>请完成验证</h1></body></html>"
@@ -220,7 +221,6 @@ class LinovelibRelatedSearchHostTest {
                             <span class="book-title">Book</span></a></li></ol>"""
                     }
                 },
-                parser = LinovelibHtmlParser(),
                 metadata = LinovelibMetadataStore()
             )
             val results = withTimeout(1_000) {
@@ -250,13 +250,13 @@ class LinovelibRelatedSearchHostTest {
         val requested = mutableListOf<String>()
         val page = LinovelibLinkedExpandedPageDataSource(
             "文库", LinovelibUrls.wenku(host, "lastupdate", 1),
-            htmlLoader = { url ->
+            loadPage = testListPageLoader(LinovelibHtmlParser(host)) { url ->
                 requested += url
                 val id = if ("_2_0.html" in url) "200" else "100"
                 """<div id="pagelink">第1/2页</div>
                     <a class="book-layout" href="/novel/$id.html"><span class="book-title">Book $id</span></a>"""
             },
-            parser = LinovelibHtmlParser(host), filters = filterSet.filters,
+            filters = filterSet.filters,
             filteredUrl = { filterSet.url() },
             metadata = LinovelibMetadataStore()
         )
@@ -329,11 +329,10 @@ class LinovelibRelatedSearchHostTest {
         val page = LinovelibLinkedExpandedPageDataSource(
             displayTag = "\u79d1\u5e7b",
             targetUrl = "https://www.bilinovel.net/wenku/lastupdate_56_0_0_0_0_0_0_1_0.html",
-            htmlLoader = { url ->
+            loadPage = testListPageLoader { url ->
                 requestedUrls += url
                 listHtml
             },
-            parser = LinovelibHtmlParser(),
             metadata = LinovelibMetadataStore()
         )
 
@@ -356,7 +355,7 @@ class LinovelibRelatedSearchHostTest {
         val page = LinovelibLinkedExpandedPageDataSource(
             displayTag = "\u79d1\u5e7b",
             targetUrl = "https://www.bilinovel.net/wenku/lastupdate_56_0_0_0_0_0_0_1_0.html",
-            htmlLoader = { url ->
+            loadPage = testListPageLoader { url ->
                 requestedUrls += url
                 val ids = if ("_2_0.html" in url) listOf("3768", "4000") else listOf("3247", "3768")
                 """
@@ -368,7 +367,6 @@ class LinovelibRelatedSearchHostTest {
                     </ol>
                 """.trimIndent()
             },
-            parser = LinovelibHtmlParser(),
             metadata = LinovelibMetadataStore()
         )
 
@@ -398,7 +396,7 @@ class LinovelibRelatedSearchHostTest {
         val page = LinovelibLinkedExpandedPageDataSource(
             displayTag = "\u79d1\u5e7b",
             targetUrl = "https://www.bilinovel.net/wenku/lastupdate_56_0_0_0_0_0_0_1_0.html",
-            htmlLoader = { url ->
+            loadPage = testListPageLoader { url ->
                 requestedUrls += url
                 val id = if ("_3_0.html" in url) "4000" else "3247"
                 """
@@ -408,7 +406,6 @@ class LinovelibRelatedSearchHostTest {
                     </ol>
                 """.trimIndent()
             },
-            parser = LinovelibHtmlParser(),
             metadata = LinovelibMetadataStore()
         )
 
@@ -432,11 +429,10 @@ class LinovelibRelatedSearchHostTest {
         val page = LinovelibLinkedExpandedPageDataSource(
             displayTag = "\u79d1\u5e7b",
             targetUrl = "https://www.bilinovel.net/wenku/lastupdate_56_0_0_0_0_0_0_1_0.html",
-            htmlLoader = { url ->
+            loadPage = testListPageLoader { url ->
                 requestedUrls += url
                 "<div id=\"pagelink\">${"\u7b2c"}1/20${"\u9875"}</div><ol class=\"book-ol\"></ol>"
             },
-            parser = LinovelibHtmlParser(),
             metadata = LinovelibMetadataStore()
         )
 
@@ -460,7 +456,10 @@ class LinovelibRelatedSearchHostTest {
                 </span>
             """.trimIndent()
         ).also(metadata::rememberBook)
-        val provider = LinovelibExplorePageProvider({ "" }, parser, { flowOf(SearchResult.End()) }, metadata = metadata)
+        val provider = LinovelibExplorePageProvider(
+            { "" }, parser, { flowOf(SearchResult.End()) }, metadata = metadata,
+            loadHomepageRows = { error("Unexpected homepage load") }
+        )
 
         assertEquals(listOf("推荐", "排行", "文库"),
             provider.explorePageIdList.map { provider.exploreTapPageDataSourceMap.getValue(it).title })

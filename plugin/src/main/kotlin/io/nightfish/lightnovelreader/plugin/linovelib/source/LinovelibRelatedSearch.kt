@@ -25,8 +25,7 @@ internal object LinovelibRelatedSearch {
 internal class LinovelibLinkedExpandedPageDataSource(
     displayTag: String,
     private val targetUrl: String,
-    private val htmlLoader: suspend (String) -> String,
-    private val parser: LinovelibHtmlParser,
+    private val loadPage: suspend (String) -> ParsedListPage?,
     override val filters: List<Filter<*>> = emptyList(),
     private val filteredUrl: (() -> String)? = null,
     private val metadata: LinovelibMetadataStore
@@ -56,15 +55,14 @@ internal class LinovelibLinkedExpandedPageDataSource(
             var lastPage = 1
             do {
                 context.ensureActive()
-                val html = runCatching {
-                    htmlLoader(LinovelibUrls.listPage(firstPageUrl, currentPage)
+                val page = runCatching {
+                    loadPage(LinovelibUrls.listPage(firstPageUrl, currentPage)
                         ?: error("Unsupported Linovelib pagination URL: $firstPageUrl"))
                 }.onFailure(Throwable::rethrowIfCancellation).getOrElse {
                     emit(SearchResult.Error("书单加载失败，请稍后重试"))
                     emit(SearchResult.End())
                     return@flow
                 }
-                val page = parser.parseListPage(html)
                 context.ensureActive()
                 if (page == null) {
                     emit(SearchResult.Error("未能识别书单页面，请稍后重试"))

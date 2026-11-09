@@ -64,7 +64,8 @@ class LinovelibWebDataSource internal constructor(
         parser,
         linovelibSearchProvider::searchRelated,
         LinovelibUrls.HOST,
-        metadata
+        metadata,
+        loadHomepageRows = httpClient::loadHomepageRows
     )
     override val explorePageProvider: ExplorePageProvider get() = linovelibExplorePageProvider
     private val imageStore = LinovelibImageStore(
@@ -89,7 +90,11 @@ class LinovelibWebDataSource internal constructor(
 
     override suspend fun getBookInformation(id: String): BookInformation = withContext(Dispatchers.IO) {
         runCatching {
-            details.fetch(id)?.toMutableBookInformation()
+            val redirected = metadata.takeSearchRedirect(id)
+            if (redirected != null) {
+                diagnostics.info("BOOK_DETAIL_REUSE", mapOf("source" to "search-redirect", "bookId" to id))
+            }
+            (redirected ?: details.fetch(id))?.toMutableBookInformation()
                 ?.takeUnless(BookInformation::isEmpty)
                 ?: fallbackBookInformation(id)
         }.getOrElse { error ->

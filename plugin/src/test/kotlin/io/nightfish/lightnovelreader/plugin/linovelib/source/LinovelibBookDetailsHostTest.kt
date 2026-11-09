@@ -73,20 +73,112 @@ class LinovelibBookDetailsHostTest {
     }
 
     @Test
-    fun redirectedDetailsUseOnlyExistingHtmlAndInvalidPagesKeepSingleBookFallback() = runBlocking {
-        var html = detail("Redirected")
+    fun canonicalSearchRedirectSuppliesFullDetailsForTheMatchingBookOnlyOnce() = runBlocking {
         val metadata = LinovelibMetadataStore()
-        var requests = 0
+        val host = LinovelibUrls.HOST
+        val detailUrl = LinovelibUrls.book(host, "1")
+        val unrelatedUrl = LinovelibUrls.book(host, "2")
+        val requests = mutableListOf<String>()
+        val source = source(metadata, mutableListOf()) { url ->
+            requests += url
+            detail(if (url == unrelatedUrl) "Other book" else "Fresh detail")
+        }
+        val redirectedHtml = """
+            ${detail("Redirected")}
+            <div id="bookSummary"><content>Full synopsis from the redirect</content></div>
+            <div class="book-detail-info"><span class="book-meta book-layout-inline">72.1万字</span></div>
+            <div class="book-status">最后更新 2026-10-20</div>
+        """.trimIndent()
         val provider = testSearchProvider(
-            { requests++; error("Redirect must not request details") },
-            { LinovelibHtmlResponse("${LinovelibUrls.HOST}/novel/1.html", html) },
-            LinovelibHtmlParser(), LinovelibDiagnostics { _, _, _, _ -> }, metadata = metadata
+            htmlLoader = { url ->
+                requests += url
+                error("Redirect must not request details")
+            },
+            searchHtmlLoader = { url ->
+                requests += url
+                LinovelibHtmlResponse(detailUrl, redirectedHtml)
+            },
+            metadata = metadata
         )
-        assertTrue(provider.search(provider.searchTypes.single(), "query").toList().first() is SearchResult.MultipleBook)
-        html = ""
-        assertTrue(provider.search(provider.searchTypes.single(), "query").toList().first() is SearchResult.SingleBook)
-        assertEquals("Redirected", metadata.bookInformation("1")?.title)
-        assertEquals(0, requests)
+        val searchUrl = LinovelibUrls.search(host, "query")
+
+        val results = provider.search(provider.searchTypes.single(), "query").toList()
+        val card = (results.first() as SearchResult.MultipleBook).bookInformation
+        assertTrue(results.last() is SearchResult.End)
+        assertEquals(listOf(searchUrl), requests)
+
+        assertEquals("Other book", source.getBookInformation("2").title)
+        val opened = source.getBookInformation(card.id)
+        assertEquals(listOf(searchUrl, unrelatedUrl), requests)
+        assertNotSame(card, opened)
+        assertEquals("1", opened.id)
+        assertEquals("Redirected", opened.title)
+        assertEquals("Author", opened.author)
+        assertEquals("Full synopsis from the redirect", opened.description)
+        assertEquals(721_000, opened.wordCount.count)
+        assertEquals("2026-10-20T00:00", opened.lastUpdated.toString())
+
+        assertEquals("Fresh detail", source.getBookInformation(card.id).title)
+        assertEquals(listOf(searchUrl, unrelatedUrl, detailUrl), requests)
+    }
+
+    @Test
+    fun invalidCanonicalRedirectClearsPriorHandoffAndKeepsSingleBookFallback() = runBlocking {
+        val metadata = LinovelibMetadataStore()
+        val detailUrl = LinovelibUrls.book(LinovelibUrls.HOST, "1")
+        var html = detail("Redirected")
+        val requests = mutableListOf<String>()
+        val provider = testSearchProvider(
+            htmlLoader = { url ->
+                requests += url
+                error("Redirect must not request details")
+            },
+            searchHtmlLoader = { LinovelibHtmlResponse(detailUrl, html) },
+            metadata = metadata
+        )
+        val source = source(metadata, mutableListOf()) { url ->
+            requests += url
+            detail("Fresh detail")
+        }
+
+        val invalidPages = listOf(
+            "<html>Verification required</html>",
+            detail("Redirected") + "<div class=\"book-status\">最后更新 2026-02-30</div>"
+        )
+        for ((index, invalidPage) in invalidPages.withIndex()) {
+            html = detail("Redirected")
+            assertTrue(provider.search(provider.searchTypes.single(), "query").toList().first() is SearchResult.MultipleBook)
+            html = invalidPage
+            val fallback = provider.search(provider.searchTypes.single(), "query").toList().first() as SearchResult.SingleBook
+            assertEquals("Redirected", metadata.bookInformation("1")?.title)
+            assertEquals(index, requests.size)
+            assertEquals("Fresh detail", source.getBookInformation(fallback.bookId).title)
+        }
+        assertEquals(List(invalidPages.size) { detailUrl }, requests)
+    }
+
+    @Test
+    fun noncanonicalRedirectCanRenderACardButOpeningItStillFetchesDetails() = runBlocking {
+        val metadata = LinovelibMetadataStore()
+        val requests = mutableListOf<String>()
+        val provider = testSearchProvider(
+            htmlLoader = { url ->
+                requests += url
+                error("Redirect must not request details")
+            },
+            searchHtmlLoader = { LinovelibHtmlResponse("https://example.test/novel/1.html", detail("Redirected")) },
+            metadata = metadata
+        )
+        val source = source(metadata, mutableListOf()) { url ->
+            requests += url
+            detail("Fresh detail")
+        }
+
+        val results = provider.search(provider.searchTypes.single(), "query").toList()
+        val card = (results.first() as SearchResult.MultipleBook).bookInformation
+        assertEquals("Redirected", card.title)
+        assertEquals("Fresh detail", source.getBookInformation(card.id).title)
+        assertEquals(listOf(LinovelibUrls.book(LinovelibUrls.HOST, "1")), requests)
     }
 
     @Test

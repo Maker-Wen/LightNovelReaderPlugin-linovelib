@@ -28,7 +28,7 @@ class LinovelibListPageHostTest {
                 diagnostics = LinovelibDiagnostics { _, _, _, _ -> },
                 metadata = metadata
             )
-            val expanded = LinovelibLinkedExpandedPageDataSource("Books", url, { html }, parser,
+            val expanded = LinovelibLinkedExpandedPageDataSource("Books", url, testListPageLoader(parser) { html },
                 metadata = LinovelibMetadataStore())
             listOf(search.search(search.searchTypes.single(), "query").toList(), expanded.getResultFlow().toList()).forEach { results ->
                 assertEquals(expected, results.first().javaClass)

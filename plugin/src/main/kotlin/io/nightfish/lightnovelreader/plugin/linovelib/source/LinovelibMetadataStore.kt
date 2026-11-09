@@ -10,6 +10,7 @@ internal class LinovelibMetadataStore {
     private val summaries = linkedMapOf<String, ParsedExploreBook>()
     private val relatedTargets = linkedMapOf<String, String>()
     private val volumeCovers = linkedMapOf<String, Map<String, String>>()
+    private val searchRedirects = LinovelibRecentPages<ParsedBookInformation>()
     // The host retains each card for as long as its list needs it, even after the flow ends.
     private val activeCards = WeakHashMap<MutableBookInformation, Boolean>()
 
@@ -40,6 +41,21 @@ internal class LinovelibMetadataStore {
             if (card.id == book.id) card.applyDetailFields(book, needsWordCount)
         }
     }
+
+    @Synchronized
+    fun rememberSearchRedirect(book: ParsedBookInformation) {
+        rememberBook(book)
+        searchRedirects.remember(book.id, book)
+    }
+
+    @Synchronized
+    fun discardSearchRedirect(id: String) {
+        searchRedirects.take(id)
+    }
+
+    @Synchronized
+    fun takeSearchRedirect(id: String): ParsedBookInformation? =
+        searchRedirects.take(id)?.takeIf { books[id] === it }
 
     @Synchronized
     fun rememberBooks(books: List<ParsedExploreBook>) {

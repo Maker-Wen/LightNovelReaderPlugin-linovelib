@@ -15,12 +15,23 @@ internal class LinovelibExplorePageProvider(
     private val parser: LinovelibHtmlParser,
     private val searchRelated: (String) -> Flow<SearchResult>,
     private val host: String = LinovelibUrls.HOST,
-    private val metadata: LinovelibMetadataStore
+    private val metadata: LinovelibMetadataStore,
+    private val loadHomepageRows: suspend () -> List<ParsedExploreRow>,
+    private val listPageParser: (String) -> ParsedListPage? = { parser.parseListPage(it) }
 ) : AbstractDefaultExplorePageProvider() {
     private data class ExpandedPageDefinition(val title: String, val targetUrl: String?)
 
     private val definitionLock = Any()
     private val expandedPageDefinitions = linkedMapOf<String, ExpandedPageDefinition>()
+    private val defaultWenkuUrl = LinovelibUrls.wenku(host, "lastupdate", 1)
+    private val defaultWenku = LinovelibSharedPage<ParsedListPage?>(
+        cacheMillis = LinovelibDataSourceConfiguration.exploreTabCacheMillis,
+        accepts = { it != null }
+    )
+    private val booklists = LinovelibRecentPages<ParsedListPage>()
+    private val rankings = LinovelibRecentPages<List<ParsedExploreRow>>(
+        cacheMillis = LinovelibDataSourceConfiguration.exploreTabCacheMillis
+    )
 
     override val exploreExpandedPageDataSourceMap: MutableMap<String, ExploreExpandedPageDataSource>
         get() {
@@ -33,23 +44,30 @@ internal class LinovelibExplorePageProvider(
         }
 
     init {
-        val wenkuUrl = LinovelibUrls.wenku(host, "lastupdate", 1)
-        registerExpandedPageDefinition(WENKU_PAGE_ID, ExpandedPageDefinition("文库", wenkuUrl))
+        registerExpandedPageDefinition(WENKU_PAGE_ID, ExpandedPageDefinition("文库", defaultWenkuUrl))
         registerTapPage(LinovelibRowsExploreTapPage("推荐") {
-            val rows = parser.parseExploreRows(htmlLoader(host))
-            listOf("勇者新推", "新书抢鲜", "人气完本")
+            val rows = loadHomepageRows()
+            LinovelibDataSourceConfiguration.recommendationTitles
                 .mapNotNull { title -> rows.firstOrNull { it.title == title } }
                 .map { displayRow(it) }
         })
         registerTapPage(LinovelibRowsExploreTapPage("排行") {
-            parser.parseRankingRows(htmlLoader(LinovelibUrls.top(host))).map { displayRow(it) }
+            val url = LinovelibUrls.top(host)
+            rankings.load(url) {
+                parser.parseRankingRows(htmlLoader(url)).takeIf { it.isNotEmpty() }
+            }.orEmpty().map { displayRow(it) }
         })
         registerTapPage(LinovelibRowsExploreTapPage("文库") {
-            val books = parser.parseListPage(htmlLoader(wenkuUrl))?.books.orEmpty()
+            val books = loadListPage(defaultWenkuUrl)?.books.orEmpty()
                 .take(MAX_WENKU_PREVIEW_BOOKS)
             val row = ParsedExploreRow("全部轻小说", books)
             listOf(displayRow(row, WENKU_PAGE_ID))
         })
+    }
+
+    private suspend fun loadListPage(url: String): ParsedListPage? {
+        val fetch: suspend () -> ParsedListPage? = { listPageParser(htmlLoader(url)) }
+        return if (url == defaultWenkuUrl) defaultWenku.load(fetch = fetch) else booklists.load(url, fetch)
     }
 
     private fun displayRow(row: ParsedExploreRow, fixedExpandedPageId: String? = null): ExploreBooksRow {
@@ -112,8 +130,7 @@ internal class LinovelibExplorePageProvider(
         return LinovelibLinkedExpandedPageDataSource(
             displayTag = definition.title,
             targetUrl = targetUrl,
-            htmlLoader = htmlLoader,
-            parser = parser,
+            loadPage = ::loadListPage,
             filters = wenkuFilters?.filters.orEmpty(),
             filteredUrl = wenkuFilters?.let { filters -> { filters.url() } },
             metadata = metadata

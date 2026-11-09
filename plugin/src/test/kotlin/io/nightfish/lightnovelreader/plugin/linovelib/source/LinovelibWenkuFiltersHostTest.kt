@@ -51,13 +51,12 @@ class LinovelibWenkuFiltersHostTest {
         val page = LinovelibLinkedExpandedPageDataSource(
             displayTag = "文库",
             targetUrl = LinovelibUrls.wenku(HOST, "lastupdate", 1),
-            htmlLoader = { url ->
+            loadPage = testListPageLoader { url ->
                 requested += url
                 val id = if (url.endsWith("_2_0.html")) "200" else "100"
                 """<div id="pagelink">第1/2页</div>
                     <a class="book-layout" href="/novel/$id.html"><span class="book-title">Book $id</span></a>"""
             },
-            parser = LinovelibHtmlParser(),
             filters = filters.filters,
             filteredUrl = { filters.url() },
             metadata = LinovelibMetadataStore()

@@ -14,18 +14,19 @@ class LinovelibHomeRankingHostTest {
     @Test
     fun capturedHomepageDisplaysRecommendationGroupsAndOnlyTheirVerifiedLinks() = runBlocking {
         val html = javaClass.getResource("/html/home-modules-20261027.html")!!.readText()
-        val requested = mutableListOf<String>()
+        val parser = LinovelibHtmlParser()
+        val homepageRows = parser.parseExploreRows(html)
         val metadata = LinovelibMetadataStore()
         val provider = LinovelibExplorePageProvider(
-            htmlLoader = { url -> requested += url; html },
-            parser = LinovelibHtmlParser(),
+            htmlLoader = { error("Recommendation should use the parsed homepage") },
+            parser = parser,
             searchRelated = { flowOf(SearchResult.End()) },
-            metadata = metadata
+            metadata = metadata,
+            loadHomepageRows = { homepageRows }
         )
         val rows = provider.exploreTapPageDataSourceMap.values.single { it.title == "推荐" }
             .getRowsFlow().toList().last()
 
-        assertEquals(listOf(LinovelibUrls.HOST), requested)
         assertEquals(
             listOf("推荐", "排行", "文库"),
             provider.explorePageIdList.map { provider.exploreTapPageDataSourceMap.getValue(it).title }
@@ -66,7 +67,7 @@ class LinovelibHomeRankingHostTest {
             assertEquals(LinovelibUrls.cover(LinovelibUrls.HOST, book.id), book.coverUri.toString())
         }
         val displayedIds = rows.flatMap { row -> row.bookList.map { it.id } }.toSet()
-        LinovelibHtmlParser().parseExploreRows(html).flatMap { it.books }
+        homepageRows.flatMap { it.books }
             .filterNot { it.id in displayedIds }
             .forEach { book -> assertNull(metadata.fallbackBookInformation(book.id)) }
     }

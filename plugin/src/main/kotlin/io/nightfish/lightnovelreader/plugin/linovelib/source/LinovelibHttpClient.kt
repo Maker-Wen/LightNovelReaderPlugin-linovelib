@@ -28,9 +28,12 @@ internal class LinovelibHttpClient(
     val isOffLineFlow: StateFlow<Boolean> = offlineStateFlow.asStateFlow()
     private val sessionCookies = mutableMapOf<String, String>()
     private val parser = LinovelibHtmlParser(host)
-    private val defaultWenkuUrl = LinovelibUrls.wenku(host, "lastupdate", 1)
-    private val homepage = LinovelibRecentHtml(accepts = { parser.parseExploreRows(it).isNotEmpty() })
-    private val defaultWenku = LinovelibRecentHtml(accepts = { parser.parseListPage(it) != null })
+    private val homepage = LinovelibSharedPage<Result<List<ParsedExploreRow>>>(
+        cacheMillis = LinovelibDataSourceConfiguration.exploreTabCacheMillis,
+        accepts = { parsed ->
+            parsed.getOrNull().orEmpty().any { it.title in LinovelibDataSourceConfiguration.recommendationTitles }
+        }
+    )
 
     suspend fun checkOffline(): Boolean = checkHomepage(allowCached = false)
 
@@ -41,7 +44,7 @@ internal class LinovelibHttpClient(
         try {
             homepage.load(allowCached) {
                 performedProbe = true
-                loadPlainHtml(host, availabilityCheck = true)
+                fetchHomepageRows(availabilityCheck = true)
             }
             false
         } catch (_: IOException) {
@@ -57,11 +60,21 @@ internal class LinovelibHttpClient(
         }
     }
 
-    suspend fun loadHtml(url: String): String = when (url) {
-        host -> homepage.load(allowCached = !offlineStateFlow.value) { loadPlainHtml(url) }
-        defaultWenkuUrl -> defaultWenku.load { loadPlainHtml(url) }
-        else -> loadPlainHtml(url)
+    suspend fun loadHomepageRows(): List<ParsedExploreRow> =
+        homepage.load(allowCached = !offlineStateFlow.value) { fetchHomepageRows() }.getOrThrow()
+
+    private suspend fun fetchHomepageRows(availabilityCheck: Boolean = false): Result<List<ParsedExploreRow>> {
+        val html = loadPlainHtml(host, availabilityCheck)
+        // Availability depends on the HTTP response. The recommendation page handles parse failures.
+        return try {
+            Result.success(parser.parseExploreRows(html))
+        } catch (failure: RuntimeException) {
+            failure.rethrowIfCancellation()
+            Result.failure(failure)
+        }
     }
+
+    suspend fun loadHtml(url: String): String = loadPlainHtml(url)
 
     private suspend fun loadPlainHtml(url: String, availabilityCheck: Boolean = false): String = executeRequest(
         url = url,

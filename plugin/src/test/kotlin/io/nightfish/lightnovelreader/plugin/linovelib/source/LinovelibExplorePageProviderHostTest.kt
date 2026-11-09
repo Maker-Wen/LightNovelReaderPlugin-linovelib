@@ -81,7 +81,8 @@ class LinovelibExplorePageProviderHostTest {
             },
             parser = parser,
             searchRelated = { keyword -> searched += keyword; flowOf(SearchResult.End()) },
-            metadata = metadata
+            metadata = metadata,
+            loadHomepageRows = { error("Unexpected homepage load") }
         )
         val id = provider.registerRelatedPage("科幻")
         val fallbackMap = provider.exploreExpandedPageDataSourceMap
@@ -127,7 +128,8 @@ class LinovelibExplorePageProviderHostTest {
         val requested = mutableListOf<String>()
         val provider = LinovelibExplorePageProvider(
             { url -> requested += url; "<ol class=\"book-ol\"></ol>" }, parser,
-            { error("Known related links must not fall back to keyword search") }, metadata = metadata
+            { error("Known related links must not fall back to keyword search") }, metadata = metadata,
+            loadHomepageRows = { error("Unexpected homepage load") }
         )
         val ids = listOf("作者：Author", "科幻", "文库出版社").map(provider::registerRelatedPage)
         val first = provider.exploreExpandedPageDataSourceMap
@@ -199,10 +201,14 @@ class LinovelibExplorePageProviderHostTest {
         }
     }
 
-    private fun provider(htmlLoader: suspend (String) -> String) = LinovelibExplorePageProvider(
-        htmlLoader = htmlLoader,
-        parser = LinovelibHtmlParser(),
-        searchRelated = { flowOf(SearchResult.End()) },
-        metadata = LinovelibMetadataStore()
-    )
+    private fun provider(htmlLoader: suspend (String) -> String): LinovelibExplorePageProvider {
+        val parser = LinovelibHtmlParser()
+        return LinovelibExplorePageProvider(
+            htmlLoader = htmlLoader,
+            parser = parser,
+            searchRelated = { flowOf(SearchResult.End()) },
+            metadata = LinovelibMetadataStore(),
+            loadHomepageRows = { parser.parseExploreRows(htmlLoader(LinovelibUrls.HOST)) }
+        )
+    }
 }

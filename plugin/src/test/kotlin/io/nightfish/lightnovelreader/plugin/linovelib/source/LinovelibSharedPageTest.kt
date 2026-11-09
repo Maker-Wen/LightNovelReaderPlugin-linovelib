@@ -9,15 +9,16 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
-class LinovelibRecentHtmlTest {
+class LinovelibSharedPageTest {
     @Test
     fun overlappingLoadsShareTheResponse() = runBlocking {
         withTimeout(2_000) {
-            val cache = LinovelibRecentHtml(accepts = { true })
+            val cache = LinovelibSharedPage<String>(cacheMillis = 15_000L, accepts = { true })
             val release = CompletableDeferred<Unit>()
             val first = async(start = CoroutineStart.UNDISPATCHED) {
                 cache.load {
@@ -38,24 +39,28 @@ class LinovelibRecentHtmlTest {
     }
 
     @Test
-    fun cacheExpiresFifteenSecondsAfterCompletionWithoutSliding() = runBlocking {
+    fun cacheExpiresAfterCompletionWithoutSliding() = runBlocking {
         var now = 1_000L
-        val cache = LinovelibRecentHtml(accepts = { true }, nowMillis = { now })
+        val cache = LinovelibSharedPage<String>(
+            cacheMillis = LinovelibDataSourceConfiguration.exploreTabCacheMillis,
+            accepts = { true },
+            nowMillis = { now }
+        )
         assertEquals("first page", cache.load {
             now = 2_000L
             "first page"
         })
 
-        now = 16_999L
+        now = 2_000L + 299_999L
         assertEquals("first page", cache.load { error("The page is still fresh") })
-        now = 17_000L
+        now += 1
         assertEquals("updated page", cache.load { "updated page" })
     }
 
     @Test
     fun forcedLoadSkipsTheStoredPageAndSharesPendingFetch() = runBlocking {
         withTimeout(2_000) {
-            val cache = LinovelibRecentHtml(accepts = { true })
+            val cache = LinovelibSharedPage<String>(cacheMillis = 15_000L, accepts = { true })
             cache.load { "stored page" }
             val release = CompletableDeferred<Unit>()
             val first = async(start = CoroutineStart.UNDISPATCHED) {
@@ -78,14 +83,14 @@ class LinovelibRecentHtmlTest {
     }
 
     @Test
-    fun invalidHtmlReachesWaitersWithoutBeingCached() = runBlocking {
+    fun unrecognizedResultReachesWaitersWithoutBeingCached() = runBlocking {
         withTimeout(2_000) {
-            val cache = LinovelibRecentHtml(accepts = { it == "recognized page" })
+            val cache = LinovelibSharedPage<String?>(cacheMillis = 30_000L, accepts = { it != null })
             val release = CompletableDeferred<Unit>()
             val first = async(start = CoroutineStart.UNDISPATCHED) {
                 cache.load {
                     release.await()
-                    "challenge page"
+                    null
                 }
             }
             val second = async(start = CoroutineStart.UNDISPATCHED) {
@@ -93,8 +98,8 @@ class LinovelibRecentHtmlTest {
             }
 
             release.complete(Unit)
-            assertEquals("challenge page", first.await())
-            assertEquals("challenge page", second.await())
+            assertNull(first.await())
+            assertNull(second.await())
             assertEquals("recognized page", cache.load { "recognized page" })
         }
     }
@@ -102,7 +107,7 @@ class LinovelibRecentHtmlTest {
     @Test
     fun fetchFailureReachesWaitersAndAllowsLaterRetry() = runBlocking {
         withTimeout(2_000) {
-            val cache = LinovelibRecentHtml(accepts = { true })
+            val cache = LinovelibSharedPage<String>(cacheMillis = 15_000L, accepts = { true })
             val release = CompletableDeferred<Unit>()
             val first = async(start = CoroutineStart.UNDISPATCHED) {
                 runCatching {
@@ -129,7 +134,7 @@ class LinovelibRecentHtmlTest {
     @Test
     fun cancellingTheOwnerLetsActiveWaitersShareOneReplacement() = runBlocking {
         withTimeout(2_000) {
-            val cache = LinovelibRecentHtml(accepts = { true })
+            val cache = LinovelibSharedPage<String>(cacheMillis = 15_000L, accepts = { true })
             val owner = async(start = CoroutineStart.UNDISPATCHED) {
                 cache.load { awaitCancellation() }
             }
@@ -153,7 +158,7 @@ class LinovelibRecentHtmlTest {
     @Test
     fun cancellingAWaiterDoesNotCancelTheOwner() = runBlocking {
         withTimeout(2_000) {
-            val cache = LinovelibRecentHtml(accepts = { true })
+            val cache = LinovelibSharedPage<String>(cacheMillis = 15_000L, accepts = { true })
             val release = CompletableDeferred<Unit>()
             val owner = async(start = CoroutineStart.UNDISPATCHED) {
                 cache.load {

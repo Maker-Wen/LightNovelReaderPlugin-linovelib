@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -16,13 +17,15 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class LinovelibHttpClientTest {
     @Test
-    fun `startup shares the homepage but explicit offline checks refresh it`() = runBlocking {
+    fun `startup shares parsed homepage rows but explicit offline checks refresh them`() = runBlocking {
         val homepage = javaClass.getResource("/html/home-modules-20261027.html")!!.readText()
         val status = AtomicInteger(200)
         LinovelibHttpTestSite { exchange -> exchange.respond(status.get(), homepage) }.use { site ->
             val client = site.client()
             assertFalse(client.checkStartupOffline())
-            assertEquals(homepage, client.loadHtml(site.host))
+            val rows = client.loadHomepageRows()
+            assertTrue(rows.any { it.title == "勇者新推" })
+            assertSame(rows, client.loadHomepageRows())
             assertEquals(1, site.requests.size)
 
             status.set(404)
@@ -31,9 +34,39 @@ class LinovelibHttpClientTest {
             assertEquals(2, site.requests.size)
 
             status.set(200)
-            assertEquals(homepage, client.loadHtml(site.host))
+            assertEquals(rows, client.loadHomepageRows())
             assertFalse(client.isOffLineFlow.value)
             assertEquals(3, site.requests.size)
+        }
+    }
+
+    @Test
+    fun `an unusable homepage leaves the source online and is not cached`() = runBlocking {
+        val homepage = """
+            <section class="module">
+                <h2 class="module-title">勇者新推</h2>
+                <a class="book-layout" href="/novel/1.html"><span class="book-title">Book</span></a>
+            </section>
+        """.trimIndent()
+        val unusablePages = listOf(
+            "<h1>Unexpected page</h1>",
+            """<section class="module"><div class="module-tab sort"></div></section>""",
+            homepage.replace("勇者新推", "排行榜")
+        )
+        for (html in unusablePages) {
+            val requests = AtomicInteger()
+            LinovelibHttpTestSite { exchange ->
+                exchange.respond(200, if (requests.getAndIncrement() == 0) html else homepage)
+            }.use { site ->
+                val client = site.client()
+
+                assertFalse(client.checkStartupOffline())
+                val rows = client.loadHomepageRows()
+                assertEquals(listOf("勇者新推"), rows.map { it.title })
+                assertSame(rows, client.loadHomepageRows())
+                assertFalse(client.isOffLineFlow.value)
+                assertEquals(2, site.requests.size)
+            }
         }
     }
 

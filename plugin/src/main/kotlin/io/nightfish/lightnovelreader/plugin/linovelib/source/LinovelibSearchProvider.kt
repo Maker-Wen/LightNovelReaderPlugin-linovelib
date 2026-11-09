@@ -9,7 +9,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
-import java.net.URI
 
 internal class LinovelibSearchProvider(
     private val newSearchLoader: () -> suspend (String) -> LinovelibHtmlResponse,
@@ -19,7 +18,7 @@ internal class LinovelibSearchProvider(
     private val details: LinovelibBookDetails,
     private val host: String = LinovelibUrls.HOST
 ) : SearchProvider {
-    private val cache = LinovelibSearchCache()
+    private val cache = LinovelibRecentPages<List<ParsedExploreBook>>()
 
     override val searchTypes: List<SearchType> = listOf(
         SearchType(
@@ -100,7 +99,11 @@ internal class LinovelibSearchProvider(
             val redirectedBookId = parser.bookIdFromKeyword(searchResponse.finalUrl)
             if (redirectedBookId != null) {
                 val book = runCatching {
-                    details.acceptHtml(redirectedBookId, searchResponse.html)?.toMutableBookInformation()
+                    details.acceptHtml(
+                        redirectedBookId,
+                        searchResponse.html,
+                        fromSearchRedirect = finalPage == LinovelibUrls.book(host, redirectedBookId)
+                    )?.toMutableBookInformation()
                 }.onFailure {
                     it.rethrowIfCancellation()
                     diagnostics.error("SEARCH_REDIRECT_ERROR", it, mapOf("bookId" to redirectedBookId))
@@ -142,7 +145,7 @@ internal class LinovelibSearchProvider(
         } else {
             currentCoroutineContext().ensureActive()
             // A missing next link on a page that advertises more results is not cacheable.
-            if (pagesLoaded >= declaredLastPage) cache.remember(searchUrl, books)
+            if (pagesLoaded >= declaredLastPage) cache.remember(searchUrl, books.toList())
             if (books.isEmpty()) emit(SearchResult.Empty())
         }
         diagnostics.info(
@@ -152,10 +155,7 @@ internal class LinovelibSearchProvider(
         emit(SearchResult.End())
     }
 
-    private fun pageIdentity(url: String): String {
-        val address = url.substringBefore('#')
-        return runCatching { URI(address).normalize().toASCIIString() }.getOrDefault(address)
-    }
+    private fun pageIdentity(url: String): String = url.substringBefore('#')
 
     private suspend fun FlowCollector<SearchResult>.emitBooks(books: List<ParsedExploreBook>) {
         metadata.rememberBooks(books)

@@ -51,7 +51,7 @@ class LinovelibListCardRefreshHostTest {
             metadata = metadata
         )
         val expanded = LinovelibLinkedExpandedPageDataSource(
-            "文库", expandedUrl, loadHtml, LinovelibHtmlParser(), metadata = metadata
+            "文库", expandedUrl, testListPageLoader(htmlLoader = loadHtml), metadata = metadata
         )
         val source = LinovelibWebDataSource(
             object : ContextWrapper(null) {

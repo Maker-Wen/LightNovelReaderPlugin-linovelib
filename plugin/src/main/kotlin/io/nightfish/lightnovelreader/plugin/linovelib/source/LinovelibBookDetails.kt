@@ -11,8 +11,15 @@ internal class LinovelibBookDetails(
         acceptHtml(id, htmlLoader(LinovelibUrls.book(host, id)))
 
     /** Accept an existing response without issuing another request. Exceptions propagate. */
-    fun acceptHtml(id: String, html: String): ParsedBookInformation? =
-        parser.parseBookInformation(id, html)
-            .takeIf { it.title.isNotBlank() }
-            ?.also(metadata::rememberBook)
+    fun acceptHtml(id: String, html: String, fromSearchRedirect: Boolean = false): ParsedBookInformation? {
+        if (fromSearchRedirect) metadata.discardSearchRedirect(id)
+        val book = parser.parseBookInformation(id, html)
+            .takeIf { it.title.isNotBlank() } ?: return null
+        if (fromSearchRedirect) {
+            metadata.rememberSearchRedirect(book)
+        } else {
+            metadata.rememberBook(book)
+        }
+        return book
+    }
 }
