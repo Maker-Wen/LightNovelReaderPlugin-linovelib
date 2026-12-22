@@ -10,8 +10,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 
+// 关联书单也走当前搜索入口，但纯数字作者名或标签不能被当成书号。
+private val relatedType = SearchType("related", "关联书单".local(), "".local())
+
+internal fun SearchProvider.searchRelated(keyword: String) = search(relatedType, keyword)
+
 internal class LinovelibSearchProvider(
-    private val newSearchLoader: () -> suspend (String) -> LinovelibHtmlResponse,
+    private val searchHtmlLoader: suspend (String) -> LinovelibHtmlResponse,
     private val parser: LinovelibHtmlParser,
     private val diagnostics: LinovelibDiagnostics,
     private val metadata: LinovelibMetadataStore,
@@ -28,14 +33,13 @@ internal class LinovelibSearchProvider(
         )
     )
 
-    override fun search(searchType: SearchType, keyword: String): Flow<SearchResult> =
-        search(searchType, keyword, allowDirectNavigation = true)
+    override fun search(searchType: SearchType, keyword: String): Flow<SearchResult> = flow {
+        emitResults(searchType, keyword.trim())
+        emit(SearchResult.End())
+    }
 
-    fun searchRelated(keyword: String): Flow<SearchResult> =
-        search(searchTypes.first(), keyword, allowDirectNavigation = false)
-
-    private fun search(searchType: SearchType, keyword: String, allowDirectNavigation: Boolean): Flow<SearchResult> = flow {
-        val query = keyword.trim()
+    private suspend fun FlowCollector<SearchResult>.emitResults(searchType: SearchType, query: String) {
+        val allowDirectNavigation = searchType.type != relatedType.type
         val bookId = if (allowDirectNavigation) parser.bookIdFromKeyword(query) else null
         diagnostics.info(
             "SEARCH_START",
@@ -44,15 +48,9 @@ internal class LinovelibSearchProvider(
         if (bookId != null) {
             emit(SearchResult.SingleBook(bookId))
             diagnostics.info("SEARCH_DONE", mapOf("mode" to "direct", "results" to 1, "bookId" to bookId))
-            emit(SearchResult.End())
-            return@flow
+            return
         }
-
-        if (query.isEmpty()) {
-            emit(SearchResult.Empty())
-            emit(SearchResult.End())
-            return@flow
-        }
+        if (query.isEmpty()) return emit(SearchResult.Empty())
 
         val searchUrl = LinovelibUrls.search(host, query)
         val cachedBooks = cache.get(searchUrl)
@@ -60,11 +58,14 @@ internal class LinovelibSearchProvider(
             emitBooks(cachedBooks)
             if (cachedBooks.isEmpty()) emit(SearchResult.Empty())
             diagnostics.info("SEARCH_DONE", mapOf("mode" to "cache", "keyword" to query, "results" to cachedBooks.size))
-            emit(SearchResult.End())
-            return@flow
+            return
         }
+        emitPages(query, searchUrl, allowDirectNavigation)
+    }
 
-        val searchHtmlLoader = newSearchLoader()
+    private suspend fun FlowCollector<SearchResult>.emitPages(
+        query: String, searchUrl: String, allowDirectNavigation: Boolean
+    ) {
         val books = mutableListOf<ParsedExploreBook>()
         val visitedPageUrls = mutableSetOf<String>()
         var pagesLoaded = 0
@@ -79,13 +80,15 @@ internal class LinovelibSearchProvider(
                 repeatedPageUrl = url
                 break
             }
-            val searchResponse = runCatching {
+            val searchResponse = try {
                 searchHtmlLoader(url)
-            }.onFailure {
-                it.rethrowIfCancellation()
-                diagnostics.error("SEARCH_REQUEST_ERROR", it, mapOf("keyword" to query, "url" to url))
-            }.getOrNull()
-            if (searchResponse == null) {
+            } catch (_: SearchVerificationCancelled) {
+                // 宿主收到 Error 会隐藏已显示的书籍。取消只结束本次搜索，不缓存部分结果。
+                diagnostics.info("SEARCH_CANCELLED", mapOf("pages" to pagesLoaded))
+                return
+            } catch (failure: Throwable) {
+                failure.rethrowIfCancellation()
+                diagnostics.searchError("SEARCH_REQUEST_ERROR", failure, mapOf("page" to pagesLoaded + 1))
                 pageError = "Linovelib 搜索请求失败，请稍后重试"
                 break
             }
@@ -98,37 +101,17 @@ internal class LinovelibSearchProvider(
 
             val redirectedBookId = parser.bookIdFromKeyword(searchResponse.finalUrl)
             if (redirectedBookId != null) {
-                val book = runCatching {
-                    details.acceptHtml(
-                        redirectedBookId,
-                        searchResponse.html,
-                        fromSearchRedirect = finalPage == LinovelibUrls.book(host, redirectedBookId)
-                    )?.toMutableBookInformation()
-                }.onFailure {
-                    it.rethrowIfCancellation()
-                    diagnostics.error("SEARCH_REDIRECT_ERROR", it, mapOf("bookId" to redirectedBookId))
-                }.getOrNull()
-                when {
-                    book != null -> emit(SearchResult.MultipleBook(book))
-                    allowDirectNavigation -> emit(SearchResult.SingleBook(redirectedBookId))
-                    else -> emit(SearchResult.Error("无法识别 Linovelib 搜索结果，请稍后重试"))
-                }
-                diagnostics.info(
-                    "SEARCH_DONE",
-                    mapOf("mode" to "redirect", "results" to 1, "bookId" to redirectedBookId)
-                )
-                emit(SearchResult.End())
-                return@flow
+                return emitRedirect(redirectedBookId, searchResponse, allowDirectNavigation)
             }
 
-            val page = parser.parseListPage(searchResponse.html, baseUrl = searchResponse.finalUrl)
+            val page = searchResponse.listPage(parser)
             if (page == null) {
                 pageError = "无法识别 Linovelib 搜索结果，请稍后重试"
                 break
             }
             diagnostics.info(
                 "SEARCH_SOURCE",
-                mapOf("source" to "guarded-search", "keyword" to query, "url" to url, "books" to page.books.size)
+                mapOf("source" to "site-search", "keyword" to query, "url" to url, "books" to page.books.size)
             )
             emitBooks(page.books)
             books += page.books
@@ -138,10 +121,11 @@ internal class LinovelibSearchProvider(
         }
         if (repeatedPageUrl != null) {
             diagnostics.info("SEARCH_PAGINATION_LOOP", mapOf("url" to repeatedPageUrl, "pages" to pagesLoaded))
-            // The official API 3 host hides the entire list when it receives an Error.
-            if (books.isEmpty()) emit(SearchResult.Error("Linovelib 搜索分页出现循环，请稍后重试"))
-        } else if (pageError != null) {
-            emit(SearchResult.Error(pageError))
+            pageError = "Linovelib 搜索分页出现循环，请稍后重试"
+        }
+        if (pageError != null) {
+            // 官方阅读器收到 Error 会隐藏整张列表。后续页失败时保留已展示的书。
+            if (books.isEmpty()) emit(SearchResult.Error(pageError))
         } else {
             currentCoroutineContext().ensureActive()
             // A missing next link on a page that advertises more results is not cacheable.
@@ -152,7 +136,24 @@ internal class LinovelibSearchProvider(
             "SEARCH_DONE",
             linkedMapOf("mode" to "text", "keyword" to query, "results" to books.size)
         )
-        emit(SearchResult.End())
+    }
+
+    private suspend fun FlowCollector<SearchResult>.emitRedirect(
+        bookId: String, response: LinovelibHtmlResponse, allowDirectNavigation: Boolean
+    ) {
+        val book = runCatching {
+            val canonical = pageIdentity(response.finalUrl) == LinovelibUrls.book(host, bookId)
+            details.acceptHtml(bookId, response.html, fromSearchRedirect = canonical)?.toMutableBookInformation()
+        }.onFailure {
+            it.rethrowIfCancellation()
+            diagnostics.error("SEARCH_REDIRECT_ERROR", it, mapOf("bookId" to bookId))
+        }.getOrNull()
+        when {
+            book != null -> emit(SearchResult.MultipleBook(book))
+            allowDirectNavigation -> emit(SearchResult.SingleBook(bookId))
+            else -> emit(SearchResult.Error("无法识别 Linovelib 搜索结果，请稍后重试"))
+        }
+        diagnostics.info("SEARCH_DONE", mapOf("mode" to "redirect", "results" to 1, "bookId" to bookId))
     }
 
     private fun pageIdentity(url: String): String = url.substringBefore('#')

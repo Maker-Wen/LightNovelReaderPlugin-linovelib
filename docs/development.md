@@ -81,6 +81,10 @@ python3 scripts/run-host-tests.py --serial emulator-5556 --no-build
 - 标签回调：`LinovelibHostDataSourceHostTest` 从实际宿主接口反射调用作者／标签回调，覆盖委托对象、暂停函数结果、取消传播及空标签；真实导航图与书单展示仍需 UI 点击验证。
 - 分页由 `LinovelibExplorePageProviderHostTest`、`LinovelibPaginationSessionHostTest`、`LinovelibRelatedSearchHostTest` 和 `LinovelibSearchPaginationHostTest` 覆盖。
 - `LinovelibListPageTest` 覆盖列表解析与分页信息。`LinovelibListPageHostTest` 验证搜索和展开页对列表结果的处理，`LinovelibMetadataFlowHostTest` 覆盖栏目投影。
+- `LinovelibSearchVerificationTest` 使用本地 HTTP 服务和可控时钟，覆盖手动提交、换图、重验、并发、跳转、过期和 Cookie 隔离。`LinovelibSearchResponseHostTest` 检查取消、部分结果和错误日志。
+- `LinovelibSearchWindowTest` 覆盖前后台切换、刚启用时的窗口复用、取消和停用。`LinovelibHostDataSourceHostTest` 检查重新启用后只切换同 ID 的搜索入口，已有书单和详情仍可使用。
+- 发起搜索后立即按 Home，等原站图片返回再切回阅读器。确认自动弹窗，旋转屏幕后仍可验证且没有重新取图。取消后再切一次，确认不会重新弹窗。保持阅读器进程不变，在设置里停用并启用插件，检查已加载的首页“更多”、搜索验证和书号直达。分别在停用前和重新启用后首次打开详情，检查两种顺序下的作者书单。
+- 原站联测时，用同签名插件覆盖安装，启用后彻底重开阅读器。搜索第一个关键词并手动验证，确认不用再次点击搜索即可出结果。换一个关键词检查实际分页和免验证，避开相同关键词的 30 秒结果缓存。到期后再次搜索，确认可以重验或取消。只记录页面类型和结果数量，不记录验证码、验证图片地址或 Cookie。
 - HTTP：`LinovelibHttpClientTest`、`LinovelibHttpClientRequestTest`、`LinovelibChapterHttpTest`、`LinovelibChapterRedirectTest`。
 - 元数据与映射：`LinovelibMetadataStoreTest`、`LinovelibBookDetailsTest`、`LinovelibBookDetailsHostTest`、`LinovelibBookMappingHostTest`、`LinovelibMetadataFlowHostTest`。
 - 迁入：`MigrationPlannerTest`、`MigrationSnapshotCodecTest`、`MigrationReceiptTest`、`MigrationMessagesTest`、`LinovelibMigrationSessionTest` 等覆盖规则、归属、凭据、用户提示与会话；`MigrationBodyHostTest` 覆盖实际宿主正文及日期。快照夹具位于 `plugin/src/test/resources/migration/`。
@@ -103,6 +107,19 @@ python3 scripts/run-host-tests.py --serial emulator-5556 --no-build
 每轮使用独立证据目录，保存实际报告、必要日志及数据摘要。设备专用实验脚本和原始数据库不作为公开构建依赖；已有结果与未覆盖范围见 [最近验收基线](#最近验收基线) 和 [已知验证边界](#已知验证边界)。
 
 ## 最近验收基线
+
+### 2026 年 12 月 22 日原站搜索验证
+
+使用官方阅读器 `1.2.4 / 10204004` 和外置插件 Debug `2.2.1 / 37`。各版在 API 37 测试，前后台修复版另测了 Android 9（API 28）。下表按 SHA-256 前缀区分测试包。
+
+| 测试包 | 验收结果 |
+| --- | --- |
+| 原站联测包 `8da2f6c0dac0` | 手动验证后 `Fate` 自动返回 12 本。换词 `Re` 免验证得到三页，共 89 本。验证后第 29 分钟重新请求 `Fate` 得到 12 本。第 30 分 11 秒搜索 `Re` 再次弹出验证码，取消后正常结束。 |
+| 首版交付包 `f9b9f31262ae` | 覆盖安装、重新启用和冷启动后，原站弹窗、换图、取消和书号 `3095` 直达通过。随后在 API 37 复现了取图期间切后台、同一进程停用再启用两种搜索被取消的情况。 |
+| 前后台修复包 `e2ec0c62f90b` | 两台设备覆盖安装后，原站取图时回桌面再返回会显示验证码，取消后可再次搜索。同一进程停用再启用后，API 37 直接显示验证码，API 28 切回桌面再返回后继续验证。API 37 的书号 `3095` 直达、作者和标签书单通过。两台设备另用本机模拟站验证表单提交、303 跳转、29 分 59.999 秒复用和满 30 分钟重验。 |
+| 复审修复包 `4c8eb03337c9` | 在官方阅读器中核对了已加载插件的哈希。停用再启用后“新书抢鲜”的“更多”正常。先打开书号 `3095` 再重新启用，以及连续重新启用两次后首次打开这本书，点作者均直接看到两本作品。校园标签书单正常。原站取图时切后台再返回、换图、横竖屏切换沿用原图、取消均通过。模拟站复测了提交、303 跳转和 30 分钟边界。 |
+
+仅原站联测包手动提交了真实验证码。复审修复包通过 302 项 JVM 测试和 API 37 上 101 项宿主测试。第二页失败、重搜补全及完整缓存由固定网页用例验证。Debug 和未签名 Release 构建及 ABI 检查通过，Release lint 有 19 条警告、0 个错误。本次未发布正式签名包。
 
 ### 2026 年 10 月 28 日探索页调整
 

@@ -27,14 +27,10 @@ class LinovelibSearchResponseHostTest {
             third to searchPage(listOf("2"))
         )
         val metadata = LinovelibMetadataStore()
-        var loaderCount = 0
         val provider = LinovelibSearchProvider(
-            newSearchLoader = {
-                loaderCount++
-                { url ->
-                    requested += url
-                    LinovelibHtmlResponse(url, pages.getValue(url))
-                }
+            searchHtmlLoader = { url ->
+                requested += url
+                LinovelibHtmlResponse(url, pages.getValue(url))
             },
             parser = parser,
             diagnostics = LinovelibDiagnostics { _, _, _, _ -> },
@@ -51,8 +47,46 @@ class LinovelibSearchResponseHostTest {
         initial.filterIsInstance<SearchResult.MultipleBook>()
             .zip(repeated.filterIsInstance<SearchResult.MultipleBook>())
             .forEach { (before, after) -> assertNotSame(before.bookInformation, after.bookInformation) }
-        assertEquals(1, loaderCount)
         assertEquals(listOf(first, second, third), requested)
+    }
+
+    @Test
+    fun dismissingVerificationEndsQuietlyWithoutCachingPartialPages() = runBlocking {
+        for (partial in listOf(false, true)) {
+            var attempts = 0
+            val provider = testSearchProvider(
+                htmlLoader = { error("No details") },
+                searchHtmlLoader = { url ->
+                    attempts++
+                    if (!partial || url.endsWith("_2.html")) throw SearchVerificationCancelled()
+                    LinovelibHtmlResponse(url, searchPage(listOf("1"), "/search/Book_2.html"))
+                }
+            )
+            repeat(2) {
+                val results = provider.search(provider.searchTypes.single(), "Book").toList()
+                assertTrue(results.last() is SearchResult.End)
+                assertEquals(if (partial) 2 else 1, results.size)
+                if (partial) assertTrue(results.first() is SearchResult.MultipleBook)
+            }
+            assertEquals(if (partial) 4 else 2, attempts)
+        }
+    }
+
+    @Test
+    fun failedVerificationDoesNotWritePrivateFormDataToTheLog() = runBlocking {
+        val messages = mutableListOf<String>()
+        val provider = testSearchProvider(
+            htmlLoader = { error("No details") },
+            searchHtmlLoader = { throw IllegalArgumentException("Bad captcha URL ?challenge=private-form-data") },
+            diagnostics = LinovelibDiagnostics { _, _, text, error ->
+                messages += text + error?.message.orEmpty()
+            }
+        )
+        val results = provider.search(provider.searchTypes.single(), "Book").toList()
+        assertTrue(results.first() is SearchResult.Error)
+        assertTrue(results.last() is SearchResult.End)
+        assertTrue(messages.any { "SEARCH_REQUEST_ERROR" in it && "IllegalArgumentException" in it })
+        assertTrue(messages.none { "private-form-data" in it })
     }
 
     @Test
@@ -72,10 +106,9 @@ class LinovelibSearchResponseHostTest {
             repeat(2) { attempt ->
                 val results = provider.search(provider.searchTypes.single(), "Book").toList()
                 assertEquals((attempt + 1) * 2, requests)
-                assertEquals(3, results.size)
+                assertEquals(2, results.size)
                 assertEquals("1", (results[0] as SearchResult.MultipleBook).bookInformation.id)
-                assertTrue(results[1] is SearchResult.Error)
-                assertTrue(results[2] is SearchResult.End)
+                assertTrue(results[1] is SearchResult.End)
             }
         }
     }

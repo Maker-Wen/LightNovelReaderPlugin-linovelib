@@ -15,7 +15,9 @@
 | [LinovelibPlugin](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/LinovelibPlugin.kt) | 插件生命周期、数据源注册与注销，接入 TW 迁入控制器 | 插件实例 |
 | [LinovelibHostDataSource](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibHostDataSource.kt) | 按真实宿主接口分发标签回调，其余调用原样委托 | 同一数据源的动态代理 |
 | [LinovelibWebDataSource](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibWebDataSource.kt) | 装配组件，适配宿主接口，编排正文加载 | 数据源实例的宿主 Cache、加载检查任务 |
-| [LinovelibHttpClient](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibHttpClient.kt) | HTML 请求、搜索验证、Cookie、重试和可用性检查 | 一个数据源的 HTTP 会话 |
+| [LinovelibHttpClient](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibHttpClient.kt) | 网页和验证码图片请求、重试和可用性检查 | 一个数据源的 HTTP 会话 |
+| [LinovelibSearchSession](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibSearchSession.kt) | 处理站点验证表单、搜索 Cookie 和同站跳转 | 一个数据源的搜索会话 |
+| [LinovelibSearchDialog](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibSearchDialog.kt) | 展示原站图片，接收用户输入、换图或取消 | 插件监听当前阅读器窗口，卸载时注销 |
 | [LinovelibSearchProvider](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibSearchProvider.kt) | 识别搜索输入，逐页输出列表摘要 | 单次搜索的分页状态 |
 | [LinovelibBookDetails](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibBookDetails.kt) | 详情获取、解析与接纳 | 复用一个源的 MetadataStore |
 | [LinovelibExplorePageProvider](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibExplorePageProvider.kt) | 三个栏目、展开页定义登记、创建页面实例 | 源内稳定页面定义，不持有页面会话 |
@@ -60,7 +62,15 @@ Map getter 的成本是 O(已登记定义数)，只创建轻量对象，不启�
 
 启动探活和推荐共享首页请求及解析结果。HTTP 层合并首页在途请求，至少有一个可展示的推荐栏目时才缓存结果，有效期为 5 分钟。显式离线重试跳过已有缓存，可以等待同 URL 的在途请求。
 
-关键词搜索在每次 Flow 收集时创建独立会话。首个列表页依次获取 JS、CSS 验证值，兑换一次性票据，再请求结果。后续页的首次尝试复用同一组验证值，每页单独兑换新票据。复用时未获得票据，或带票据请求得到空白响应，会重新获取验证值。HTTP 或传输错误的重试也使用新验证值与新票据。搜索只使用验证流程明确提供的 Cookie，与普通会话 Cookie 分开。
+关键词搜索直接请求原站。若返回搜索验证表单，插件用同一个搜索会话请求图片，在阅读器窗口等待用户手动输入。点击换图时重新请求原站图片。提交时保留原搜索地址和隐藏字段，按用户输入发送一次 POST。返回列表或详情时直接继续处理，返回新表单时提示重试。请求失败不自动重放验证码。图片、提交和跳转都限定在原站。
+
+同一数据源的搜索请求按页排队，避免并发弹出多份验证码。等待输入期间不持有普通 HTTP 请求的执行权。用户取消时结束本次搜索，保留已展示的书，不缓存部分结果。宿主取消协程时关闭弹窗并传播取消。
+
+[LinovelibSearchWindow](../plugin/src/main/kotlin/io/nightfish/lightnovelreader/plugin/linovelib/source/LinovelibSearchWindow.kt) 在主线程弱引用前台 Activity。切到后台后等恢复再弹窗，旋转屏幕导致窗口重建时沿用原图。刚启用插件且尚未收到生命周期通知时，Android 10 及以上可查找有焦点的阅读器窗口，换图时复用该窗口。找不到窗口时提示用户切到桌面再回来。停用插件会结束等待并关闭弹窗。
+
+官方阅读器 1.2.4 按书源 ID 分别缓存首页和详情入口。停用再启用后，搜索和新发出的详情请求都由同 ID 的当前实例处理，原有首页“更多”、已缓存的详情和卷封面保留原来的数据。点击作者或标签时，旧入口有链接就直接打开，缺少链接时交给当前实例登记。展开页同时读取两边的书单。两边都没有链接时按关键词搜索，数字作者名也按文字处理。首次覆盖升级后建议重开阅读器。
+
+验证页本身也可能下发 `jieqiSearchVerified_article`。只有用户提交后拿到可识别的结果页或书籍跳转，才在内存里复用这枚 Cookie。换词和翻页共用验证，期限取站点给出的有效期和 30 分钟中较短者。每次发请求前检查期限，普通搜索不续期。站点撤销时立即清除，重验时新题使用自己的期限。临时 Cookie 仅在本轮取图、提交、跳转中传递，与普通页面及章节分开。验证码、图片和验证凭据均不写入文件。
 
 | 请求结果 | 当前操作 | 全源离线状态 |
 | --- | --- | --- |
@@ -77,7 +87,7 @@ Parser 返回原始作者、作者 URL、标签和出版社链接，不生成作
 
 列表页由 `parseListPage(html)` 一次解析同一份 DOM，返回 `ParsedListPage?`，包含完整书目摘要、末页和下一页链接。下一页取 `#pagelink a.next` 的实际地址，`href="#"` 或没有该链接表示结束。按书籍 ID 保留第一条有效摘要，顺序与网页一致；没有有效书目时，只有明确为空的列表才返回空书目，验证页、未知页面和损坏书目候选返回 `null`。书目、空列表及末页共用这一识别入口，避免调用方分别判断而将验证页误报成空结果。
 
-搜索与展开页把有效空列表和未识别页面分别映射为已有的 Empty 与 Error 结果。搜索在单次 Flow 收集中顺序请求下一页，逐页按网页顺序追加摘要，保留跨页重复条目。没有下一页时结束列表抓取。HTTP 200 空响应和未识别页面作为失败报告，保留已经发出的书籍，随后发出 Error 与 End。取消直接传播。
+搜索按网页顺序追加各页摘要，保留跨页重复条目。验证通过时解析出的列表直接用于展示。完整的空列表返回 Empty。请求失败、空响应或页面无法识别时，若尚无书目则发出 Error 和 End，已有书目时只发出 End，避免阅读器隐藏列表。失败的搜索不写入结果缓存，协程取消直接传播。
 
 搜索以响应的最终 URL 为基准解析相对分页链接，并在本次收集中记录请求地址和最终地址。遇到已访问页时停止分页、记录回环并跳过缓存。已有书目时发出 End，让官方 API 3 宿主继续显示已找到的书；无书目时报告分页错误。
 

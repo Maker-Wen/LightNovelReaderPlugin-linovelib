@@ -18,6 +18,11 @@ internal class LinovelibDiagnostics(
         sink(Log.ERROR, TAG, format(event, fields), throwable)
     }
 
+    // 验证图片的查询串可能出现在异常消息中。只保留异常类型和调用方筛选过的字段。
+    fun searchError(event: String, failure: Throwable, fields: Map<String, Any?>) {
+        sink(Log.ERROR, TAG, format(event, fields + ("reason" to failure.javaClass.simpleName)), null)
+    }
+
     fun hasLoadFailure(html: String): Boolean = LOAD_FAILURE_MARKERS.any(html::contains)
 
     fun isSuccessfulHttpStatus(status: Int): Boolean = status in 200..399

@@ -2,7 +2,9 @@ package io.nightfish.lightnovelreader.plugin.linovelib.source
 
 import android.content.ContextWrapper
 import io.nightfish.lightnovelreader.api.web.WebBookDataSource
+import io.nightfish.lightnovelreader.api.web.search.SearchResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -10,6 +12,57 @@ import java.io.File
 
 /** Run against the installed host: the Maven API cannot reproduce the renamed callback type. */
 class LinovelibHostDataSourceHostTest {
+    @Test
+    fun cachedSearchEntryUsesTheReenabledInstanceOnlyForTheSameSource() = runBlocking {
+        val original = source()
+        val cached = LinovelibHostDataSource.wrap(original) { _, _ -> }
+        val local = cached.searchProvider
+        val retained = cached.explorePageProvider as LinovelibExplorePageProvider
+        val pageId = retained.registerRelatedPage("作者：86")
+        val replacement = object : WebBookDataSource by source({ "<h1 class=book-title>New title</h1>" }) {
+            override val searchProvider = testSearchProvider(
+                htmlLoader = { error("No details") },
+                searchHtmlLoader = { url -> LinovelibHtmlResponse(url, searchPage(listOf("123"))) }
+            )
+        }
+        original.reenabledSource = { replacement }
+        assertSame(replacement.searchProvider, cached.searchProvider)
+        assertSame(retained, cached.explorePageProvider)
+        val page = retained.exploreExpandedPageDataSourceMap.getValue(pageId)
+        val book = page.getResultFlow().toList().first() as SearchResult.MultipleBook
+        assertEquals("123", book.bookInformation.id)
+        assertSame(original.cache, cached.cache)
+        assertEquals("New title", cached.getBookInformation("1667").title)
+        val other = object : WebBookDataSource by replacement {
+            override val id = replacement.id + 1
+        }
+        original.reenabledSource = { other }
+        assertSame(local, cached.searchProvider)
+        assertEquals("Live title", cached.getBookInformation("1667").title)
+    }
+
+    @Test
+    fun retainedHomeCanOpenLinksLoadedByTheNewDetailScreen() = runBlocking {
+        val original = source()
+        val home = original.explorePageProvider as LinovelibExplorePageProvider
+        val oldId = home.registerRelatedPage("旧书单")
+        val replacement = source {
+            """<h1 class="book-title">Book</h1><span class="authorname"><a href="/authorarticle/name.html">Name</a></span>"""
+        }
+        val current = replacement.explorePageProvider as LinovelibExplorePageProvider
+        var route: String? = null
+        val active = LinovelibHostDataSource.wrap(replacement) { tag, _ -> route = current.registerRelatedPage(tag) }
+        original.reenabledSource = { active }
+        val detailEntry = source()
+        detailEntry.reenabledSource = { active }
+        detailEntry.getBookInformation("3095")
+
+        original.openRelatedPage("作者：Name", null)
+        val pages = home.exploreExpandedPageDataSourceMap
+        assertEquals("旧书单", pages.getValue(oldId).title)
+        assertTrue(pages.getValue(requireNotNull(route)) is LinovelibLinkedExpandedPageDataSource)
+    }
+
     @Test
     fun actualHostCallbackDispatchesAuthorAndTagToPlugin() {
         val received = mutableListOf<String>()
@@ -50,7 +103,7 @@ class LinovelibHostDataSourceHostTest {
     @Test
     fun blankTagDoesNotRegisterPageOrNavigate() {
         val original = source()
-        val wrapped = LinovelibHostDataSource.wrap(original, original::openRelatedPage)
+        val wrapped = LinovelibHostDataSource.wrap(original, onTagClick = original::openRelatedPage)
         val pages = (original.explorePageProvider as LinovelibExplorePageProvider).exploreExpandedPageDataSourceMap
         val before = pages.keys.toSet()
         LinovelibHostDataSource.tagClickMethod.invoke(wrapped, "  ", null)

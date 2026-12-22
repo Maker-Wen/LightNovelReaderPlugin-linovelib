@@ -33,12 +33,16 @@ internal class LinovelibHttpTestSite(handler: (HttpExchange) -> Unit) : Closeabl
     }
     val host = "http://127.0.0.1:${server.address.port}"
 
-    fun client(diagnostics: LinovelibDiagnostics = LinovelibDiagnostics { _, _, _, _ -> }): LinovelibHttpClient {
+    fun client(
+        diagnostics: LinovelibDiagnostics = LinovelibDiagnostics { _, _, _, _ -> },
+        prompt: LinovelibSearchPrompt? = null,
+        nowMillis: () -> Long = System::currentTimeMillis
+    ): LinovelibHttpClient {
         // Advance the existing coordinator's clock rather than waiting through retry delays.
         // Its timing, cooldown and fairness guarantees have their own behavioural tests.
         val clock = AtomicLong(1_000_000)
         return LinovelibHttpClient(
-            host = host, diagnostics = diagnostics,
+            host = host, diagnostics = diagnostics, searchPrompt = prompt, searchNowMillis = nowMillis,
             requestCoordinator = LinovelibRequestCoordinator(0) { clock.addAndGet(60_001) }
         )
     }

@@ -13,7 +13,15 @@ import java.io.IOException
 
 internal const val LINOVELIB_CONTENT_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36 EdgA/135.0.0.0"
 
-internal data class LinovelibHtmlResponse(val finalUrl: String, val html: String)
+internal class LinovelibHtmlResponse(val finalUrl: String, val html: String) {
+    // 确认验证成功时已解析过的书目，直接交给搜索列表。
+    private var parsedList: ParsedListPage? = null
+
+    fun listPage(parser: LinovelibHtmlParser): ParsedListPage? =
+        parsedList ?: parser.parseListPage(html, finalUrl)?.also { parsedList = it }
+}
+
+internal class LinovelibHttpResponse(val raw: Connection.Response, val html: String)
 
 internal class LinovelibHttpStatusException(statusCode: Int, url: String) :
     IOException("HTTP $statusCode for $url")
@@ -21,7 +29,9 @@ internal class LinovelibHttpStatusException(statusCode: Int, url: String) :
 internal class LinovelibHttpClient(
     private val host: String = LinovelibUrls.HOST,
     private val diagnostics: LinovelibDiagnostics = LinovelibDiagnostics(),
-    private val requestCoordinator: LinovelibRequestCoordinator = LinovelibRequestCoordinator()
+    private val requestCoordinator: LinovelibRequestCoordinator = LinovelibRequestCoordinator(),
+    searchPrompt: LinovelibSearchPrompt? = null,
+    searchNowMillis: () -> Long = System::currentTimeMillis
 ) {
     // Until a request confirms availability, let API 3 hosts show their loading state.
     private val offlineStateFlow = MutableStateFlow(false)
@@ -87,118 +97,57 @@ internal class LinovelibHttpClient(
         url = url,
         userAgent = LINOVELIB_CONTENT_USER_AGENT,
         referrer = "${host}/",
-        cookies = { mapOf("night" to "0") },
+        cookies = mapOf("night" to "0"),
         cacheControl = true
     ).let { LinovelibHtmlResponse(it.raw.url().toString(), it.html) }
 
-    fun newSearchLoader(): suspend (String) -> LinovelibHtmlResponse {
-        var searchGuards: Map<String, String>? = null
-        return { url ->
-            var reusableGuards = searchGuards
-            var usedCachedGuards = false
-            suspend fun requestPage(): LinovelibHtmlResponse = loadSearchPage(url) {
-                val cachedGuards = reusableGuards
-                // Only the first attempt may reuse a pair. A retry takes the fresh path.
-                reusableGuards = null
-                val ticketFromCachedGuards = cachedGuards?.let { redeemSearchTicket(it) }.orEmpty()
-                usedCachedGuards = ticketFromCachedGuards.isNotEmpty()
-                val ticket = ticketFromCachedGuards.ifEmpty {
-                    val freshGuards = loadSearchGuards()
-                    redeemSearchTicket(freshGuards).also {
-                        require(it.isNotEmpty()) { "Missing jieqiSearchTicket search cookie" }
-                        searchGuards = freshGuards
-                    }
-                }
-                diagnostics.info("SEARCH_GUARD_OK", mapOf("url" to url))
-                ticket
-            }
-
-            val response = requestPage()
-            // The site can return HTTP 200 with an empty body when it rejects a ticket.
-            if (usedCachedGuards && response.html.isBlank()) requestPage() else response
-        }
+    private val searchSession = LinovelibSearchSession(host, searchPrompt, searchNowMillis) { search ->
+        executeRequest(
+            url = search.url,
+            userAgent = LINOVELIB_CONTENT_USER_AGENT,
+            referrer = search.referrer,
+            cacheControl = true,
+            search = search
+        )
     }
 
-    private suspend fun loadSearchPage(url: String, ticket: suspend () -> String): LinovelibHtmlResponse = executeRequest(
-        url = url,
-        userAgent = LINOVELIB_CONTENT_USER_AGENT,
-        referrer = "${host}/",
-        cookies = { mapOf("jieqiSearchTicket" to ticket()) },
-        cacheControl = true,
-        includeSessionCookies = false
-    ).let { LinovelibHtmlResponse(it.raw.url().toString(), it.html) }
-
-    private suspend fun loadSearchGuards(): Map<String, String> {
-        val guardJs = executeRequest(
-            url = "${host}/search.html?search_guard=js",
-            userAgent = LINOVELIB_CONTENT_USER_AGENT,
-            referrer = "${host}/",
-            cacheControl = true,
-            includeSessionCookies = false
-        )
-        val jsToken = LinovelibSearchGuard.extractJsToken(guardJs.html)
-        require(jsToken.isNotEmpty()) { "Missing jieqiSearchJs search guard cookie" }
-
-        val guardCss = executeRequest(
-            url = "${host}/search.html?search_guard=css",
-            userAgent = LINOVELIB_CONTENT_USER_AGENT,
-            referrer = "${host}/",
-            cacheControl = true,
-            includeSessionCookies = false
-        )
-        val cssToken = guardCss.raw.cookies()["jieqiSearchCss"].orEmpty()
-        require(cssToken.isNotEmpty()) { "Missing jieqiSearchCss search guard cookie" }
-        return LinovelibSearchGuard.guardCookies(jsToken, cssToken)
-    }
-
-    private suspend fun redeemSearchTicket(guards: Map<String, String>): String {
-        val redeem = executeRequest(
-            url = "${host}/search.html?search_guard=redeem&r=${System.currentTimeMillis()}",
-            userAgent = LINOVELIB_CONTENT_USER_AGENT,
-            referrer = "${host}/",
-            cookies = { guards },
-            cacheControl = true,
-            includeSessionCookies = false
-        )
-        return redeem.raw.cookies()["jieqiSearchTicket"].orEmpty()
-    }
+    suspend fun loadSearchPage(url: String): LinovelibHtmlResponse = searchSession.load(url)
 
     private suspend fun executeRequest(
         url: String,
         userAgent: String,
         referrer: String,
-        cookies: suspend () -> Map<String, String> = { emptyMap() },
+        cookies: Map<String, String> = emptyMap(),
         cacheControl: Boolean = false,
-        includeSessionCookies: Boolean = true,
+        search: SearchRequest? = null,
         availabilityCheck: Boolean = false
-    ): DecodedResponse {
+    ): LinovelibHttpResponse {
+        val logUrl = if (search == null) url else url.substringBefore('?')
         val startedAt = System.nanoTime()
         try {
             var attempt = 0
             while (true) {
-                // Search tickets are consumed by the server, including failed result attempts.
-                // Acquire cookies outside the request slot and repeat this for every retry.
-                val requestCookies = cookies()
                 val (response, retryDelay) = try {
                     executeSingleRequest(
                         url = url,
                         userAgent = userAgent,
                         referrer = referrer,
-                        cookies = requestCookies,
+                        cookies = cookies,
                         cacheControl = cacheControl,
-                        includeSessionCookies = includeSessionCookies,
+                        search = search,
                         attempt = attempt,
                         availabilityCheck = availabilityCheck
                     )
                 } catch (throwable: Throwable) {
-                    if (throwable !is IOException || attempt == LinovelibRequestPolicy.maxAttempts - 1) {
+                    // 验证码由用户提交一次。网络失败时也不能自行重放表单。
+                    if (search?.form != null || throwable !is IOException || attempt == LinovelibRequestPolicy.maxAttempts - 1) {
                         throw throwable
                     }
                     val retryDelay = LinovelibRequestPolicy.networkRetryDelayMillis(attempt)
                     diagnostics.info(
                         "HTTP_RETRY",
                         mapOf(
-                            "requested" to url,
+                            "requested" to logUrl,
                             "attempt" to attempt + 1,
                             "delayMs" to retryDelay,
                             "reason" to throwable.javaClass.simpleName
@@ -208,13 +157,14 @@ internal class LinovelibHttpClient(
                     continue
                 }
 
-                val html = response.body()
+                val html = if (search?.image == true) "" else response.body()
+                val finalUrl = if (search == null) response.url().toString() else logUrl
                 val successful = diagnostics.isSuccessfulHttpStatus(response.statusCode())
                 diagnostics.info(
                     if (successful) "HTTP_OK" else "HTTP_STATUS_ERROR",
                     linkedMapOf(
-                        "requested" to url,
-                        "final" to response.url().toString(),
+                        "requested" to logUrl,
+                        "final" to finalUrl,
                         "status" to response.statusCode(),
                         "chars" to html.length,
                         "elapsedMs" to elapsedMilliseconds(startedAt),
@@ -222,16 +172,16 @@ internal class LinovelibHttpClient(
                     )
                 )
                 if (successful) {
-                    return DecodedResponse(response, html)
+                    return LinovelibHttpResponse(response, html)
                 }
 
                 if (retryDelay == null) {
-                    throw LinovelibHttpStatusException(response.statusCode(), response.url().toString())
+                    throw LinovelibHttpStatusException(response.statusCode(), finalUrl)
                 }
                 diagnostics.info(
                     "HTTP_RETRY",
                     mapOf(
-                        "requested" to url,
+                        "requested" to logUrl,
                         "status" to response.statusCode(),
                         "attempt" to attempt + 1,
                         "delayMs" to retryDelay
@@ -241,14 +191,12 @@ internal class LinovelibHttpClient(
             }
         } catch (throwable: Throwable) {
             throwable.rethrowIfCancellation()
-            diagnostics.error(
-                "HTTP_ERROR",
-                throwable,
-                linkedMapOf(
-                    "requested" to url,
-                    "elapsedMs" to elapsedMilliseconds(startedAt)
-                )
+            val fields = linkedMapOf(
+                "requested" to logUrl,
+                "elapsedMs" to elapsedMilliseconds(startedAt)
             )
+            if (search == null) diagnostics.error("HTTP_ERROR", throwable, fields)
+            else diagnostics.searchError("HTTP_ERROR", throwable, fields)
             throw throwable
         }
     }
@@ -259,7 +207,7 @@ internal class LinovelibHttpClient(
         referrer: String,
         cookies: Map<String, String>,
         cacheControl: Boolean,
-        includeSessionCookies: Boolean,
+        search: SearchRequest?,
         attempt: Int,
         availabilityCheck: Boolean
     ): AttemptResponse = requestCoordinator.execute(
@@ -270,11 +218,8 @@ internal class LinovelibHttpClient(
         }
     ) {
         try {
-            val requestCookies = if (includeSessionCookies) {
-                sessionCookies.toMutableMap().apply { putAll(cookies) }
-            } else {
-                cookies
-            }
+            // 排队或重试期间，之前取得的搜索验证可能已经过期。
+            val requestCookies = search?.cookies?.invoke() ?: (sessionCookies + cookies)
             val connection = Jsoup.connect(url)
                 .userAgent(userAgent)
                 .header("Accept", "*/*")
@@ -285,8 +230,15 @@ internal class LinovelibHttpClient(
                 .ignoreContentType(true)
                 .timeout(12_000)
             if (cacheControl) connection.header("Cache-Control", "no-cache")
+            if (search != null) {
+                connection.followRedirects(false)
+                if (search.image) connection.maxBodySize(256 * 1024)
+                if (search.form != null) {
+                    connection.method(Connection.Method.POST).header("Origin", host).data(search.form)
+                }
+            }
             // Buffer within the request slot before publishing cookies or availability.
-            val hasRemainingAttempts = attempt < LinovelibRequestPolicy.maxAttempts - 1
+            val hasRemainingAttempts = search?.form == null && attempt < LinovelibRequestPolicy.maxAttempts - 1
             val attemptResponse = withContext(Dispatchers.IO) {
                 val received = connection.execute()
                 val cooldown: Long?
@@ -308,7 +260,7 @@ internal class LinovelibHttpClient(
             }
             currentCoroutineContext().ensureActive()
             val response = attemptResponse.raw
-            if (includeSessionCookies) sessionCookies.putAll(response.cookies())
+            if (search == null) sessionCookies.putAll(response.cookies())
             // Publish while this request still owns the slot. A late outer callback
             // must not overwrite the result of a newer request or availability check.
             if (diagnostics.isSuccessfulHttpStatus(response.statusCode())) {
@@ -328,8 +280,6 @@ internal class LinovelibHttpClient(
     }
 
     private data class AttemptResponse(val raw: Connection.Response, val retryDelayMillis: Long?)
-
-    private class DecodedResponse(val raw: Connection.Response, val html: String)
 
     private fun elapsedMilliseconds(startedAt: Long): Long =
         (System.nanoTime() - startedAt) / 1_000_000

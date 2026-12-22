@@ -8,10 +8,10 @@ import java.net.InetSocketAddress
 
 class LinovelibJsoupTest {
     @Test
-    fun clientAcceptsJavascriptSearchGuardResponse() = runBlocking {
+    fun clientAcceptsNonHtmlResponseBodies() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
-            val body = "jieqiSearchJs=test-token".toByteArray()
+            val body = "window.ready=true;".toByteArray()
             exchange.responseHeaders.add("Content-Type", "application/javascript")
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
@@ -25,7 +25,7 @@ class LinovelibJsoupTest {
                 diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
             )
 
-            assertEquals("jieqiSearchJs=test-token", client.loadHtml("$host/"))
+            assertEquals("window.ready=true;", client.loadHtml("$host/"))
         } finally {
             server.stop(0)
         }

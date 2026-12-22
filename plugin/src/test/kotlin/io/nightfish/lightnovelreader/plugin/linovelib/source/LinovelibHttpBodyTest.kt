@@ -19,7 +19,6 @@ import java.net.SocketException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class LinovelibHttpBodyTest {
@@ -92,48 +91,24 @@ class LinovelibHttpBodyTest {
     }
 
     @Test
-    fun searchRetriesBrokenGuardsAndRenewsTicketAfterBrokenResults() = runBlocking {
-        for (brokenStage in listOf("js", "css", "redeem", "results")) {
-            val events = CopyOnWriteArrayList<String>()
-            val failures = AtomicInteger()
-            RawSite { request, output ->
-                val stage = stage(request.target)
-                if (stage == brokenStage && failures.getAndIncrement() == 0) {
-                    brokenBody(output, mapOf("bodyBad" to "ignored", "jieqiSearchCss" to "bad-css", "jieqiSearchTicket" to "bad-ticket"))
-                } else {
-                    when (stage) {
-                        "js" -> completeBody(output, "document.cookie=\"jieqiSearchJs=js-good; path=/\";", contentType = "application/javascript")
-                        "css" -> completeBody(output, "body{}", cookies = mapOf("jieqiSearchCss" to "css-good"), contentType = "text/css")
-                        "redeem" -> completeBody(output, "Redeemed", cookies = mapOf("jieqiSearchTicket" to "ticket-good"))
-                        "results" -> completeBody(output, "Complete results")
-                        else -> completeBody(output, "Complete page")
-                    }
-                }
-            }.use { site ->
-                val client = site.client(events)
-                val response = client.newSearchLoader()(LinovelibUrls.search(site.host, "Book"))
-                assertEquals("Complete results", response.html)
-                assertEquals("${site.host}/search.html?searchkey=Book", response.finalUrl)
-                val stages = listOf("js", "css", "redeem", "results")
-                val expectedStages = if (brokenStage == "results") stages + stages else stages.flatMap {
-                    if (it == brokenStage) listOf(it, it) else listOf(it)
-                }
-                assertEquals(expectedStages, site.requests.map { stage(it.target) })
-                assertEquals(1, retryCount(events))
-                assertFalse(client.isOffLineFlow.value)
-                site.requests.forEach { request ->
-                    val expectedCookies = when (stage(request.target)) {
-                        "redeem" -> mapOf("night" to "0", "jieqiSearchJs" to "js-good", "jieqiSearchCss" to "css-good")
-                        "results" -> mapOf("jieqiSearchTicket" to "ticket-good")
-                        else -> emptyMap()
-                    }
-                    assertEquals("$brokenStage: ${request.target}", expectedCookies, request.cookies)
-                }
-                val repeated = site.requests.filter { stage(it.target) == brokenStage }
-                assertEquals(repeated[0].target, repeated[1].target)
-                client.loadHtml("${site.host}/after")
-                assertTrue(site.requests.last().cookies.isEmpty())
-            }
+    fun searchRetriesBrokenResponsesWithoutPublishingTheirCookies() = runBlocking {
+        val events = CopyOnWriteArrayList<String>()
+        RawSite { request, output ->
+            if (request.number == 1) {
+                brokenBody(output, mapOf("bodyBad" to "ignored", "jieqiSearchVerified_article" to "broken"))
+            } else completeBody(output, "Complete results")
+        }.use { site ->
+            val client = site.client(events)
+            val response = client.loadSearchPage(LinovelibUrls.search(site.host, "Book"))
+            assertEquals("Complete results", response.html)
+            assertEquals("${site.host}/search.html?searchkey=Book", response.finalUrl)
+            assertEquals(2, site.requests.size)
+            assertEquals(site.requests[0].target, site.requests[1].target)
+            assertEquals(1, retryCount(events))
+            assertFalse(client.isOffLineFlow.value)
+            client.loadSearchPage(LinovelibUrls.search(site.host, "Other"))
+            client.loadHtml("${site.host}/after")
+            assertTrue(site.requests.all { it.cookies.isEmpty() })
         }
     }
 
@@ -200,14 +175,6 @@ class LinovelibHttpBodyTest {
     }
 
     private fun retryCount(events: List<String>): Int = events.count { it.startsWith("HTTP_RETRY") }
-
-    private fun stage(target: String): String = when {
-        target.contains("search_guard=js") -> "js"
-        target.contains("search_guard=css") -> "css"
-        target.contains("search_guard=redeem") -> "redeem"
-        target.contains("searchkey=") -> "results"
-        else -> "other"
-    }
 
     private fun brokenBody(output: OutputStream, cookies: Map<String, String> = emptyMap()) {
         val headers = cookies.entries.joinToString("") { (name, value) -> "Set-Cookie: $name=$value; Path=/\r\n" }

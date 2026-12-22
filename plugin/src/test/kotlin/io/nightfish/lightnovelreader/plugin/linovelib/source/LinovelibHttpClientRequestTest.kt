@@ -1,6 +1,5 @@
 package io.nightfish.lightnovelreader.plugin.linovelib.source
 
-import com.sun.net.httpserver.HttpExchange
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,16 +21,16 @@ import java.util.concurrent.atomic.AtomicLong
 
 class LinovelibHttpClientRequestTest {
     @Test
-    fun `three search pages reuse one guard pair and use three one use tickets in eight requests`() = runBlocking {
-        guardedSearchSite { path, _ ->
-            val html = when (path) {
+    fun searchFollowsTheOriginalQueryAndPaginationWithoutTicketRequests() = runBlocking {
+        LinovelibHttpTestSite { exchange ->
+            val html = when (exchange.requestURI.path) {
                 "/search.html" -> searchPage(listOf("1"), "/search/Book_2.html")
                 "/search/Book_2.html" -> searchPage(listOf("2"), "/search/Book_3.html")
                 else -> searchPage(listOf("3"), "#")
             }
-            respond(200, html)
+            exchange.respond(200, html)
         }.use { site ->
-            val load = site.client().newSearchLoader()
+            val load = site.client()::loadSearchPage
             val parser = LinovelibHtmlParser(site.host)
             var nextPage: String? = LinovelibUrls.search(site.host, "Book")
             val ids = buildList {
@@ -44,104 +43,21 @@ class LinovelibHttpClientRequestTest {
 
             assertEquals(listOf("1", "2", "3"), ids)
             assertNull(nextPage)
-            assertEquals(8, site.requests.size)
-            assertGuardPairs(site, 1, 1, 1)
-            assertTickets(site, 1, 2, 3)
+            assertEquals(listOf("/search.html", "/search/Book_2.html", "/search/Book_3.html"), site.requests.map { it.path })
+            assertEquals("searchkey=Book", site.requests.first().query)
         }
     }
 
     @Test
-    fun `a retried search result refreshes the pair and uses a different ticket`() = runBlocking {
-        guardedSearchSite { _, ticket ->
-            if (ticket == 2) respond(500) else respond(200, searchPage(listOf("1")))
+    fun retryGetsTheSamePageAndStopsOnARecognizedEmptyList() = runBlocking {
+        val attempts = AtomicInteger()
+        LinovelibHttpTestSite { exchange ->
+            if (attempts.incrementAndGet() == 1) exchange.respond(500)
+            else exchange.respond(200, searchPage(emptyList()))
         }.use { site ->
-            val load = site.client().newSearchLoader()
-            load(LinovelibUrls.search(site.host, "Book"))
-            val secondUrl = "${site.host}/search/Book_2.html"
-            assertEquals(searchPage(listOf("1")), load(secondUrl).html)
-
-            assertEquals(10, site.requests.size)
-            assertGuardPairs(site, 1, 1, 2)
-            assertTickets(site, 1, 2, 3)
-            assertEquals(
-                listOf("/search.html", "/search/Book_2.html", "/search/Book_2.html"),
-                resultRequests(site).map { it.path }
-            )
-        }
-    }
-
-    @Test
-    fun `interleaved search sessions each keep their own guard pair`() = runBlocking {
-        guardedSearchSite { _, _ -> respond(200, searchPage(listOf("1"))) }.use { site ->
-            val client = site.client()
-            val first = client.newSearchLoader()
-            val second = client.newSearchLoader()
-            first(LinovelibUrls.search(site.host, "First"))
-            second(LinovelibUrls.search(site.host, "Second"))
-            first("${site.host}/search/First_2.html")
-            second("${site.host}/search/Second_2.html")
-
-            assertEquals(12, site.requests.size)
-            assertGuardPairs(site, 1, 2, 1, 2)
-            assertTickets(site, 1, 2, 3, 4)
-        }
-    }
-
-    @Test
-    fun `a missing ticket on reuse refreshes the pair for the same result page`() = runBlocking {
-        guardedSearchSite(issueTicket = { redeem -> redeem != 2 }) { _, _ ->
-            respond(200, searchPage(listOf("1")))
-        }.use { site ->
-            val load = site.client().newSearchLoader()
-            load(LinovelibUrls.search(site.host, "Book"))
-            assertEquals(searchPage(listOf("1")), load("${site.host}/search/Book_2.html").html)
-            load("${site.host}/search/Book_3.html")
-
-            assertEquals(11, site.requests.size)
-            assertGuardPairs(site, 1, 1, 2, 2)
-            assertTickets(site, 1, 3, 4)
-        }
-    }
-
-    @Test
-    fun `a blank result after reuse refreshes and retries the same page only once`() = runBlocking {
-        for (freshPage in listOf(searchPage(listOf("2")), "")) {
-            guardedSearchSite { path, ticket ->
-                val html = when {
-                    path == "/search.html" -> searchPage(listOf("1"))
-                    ticket == 2 -> ""
-                    else -> freshPage
-                }
-                respond(200, html)
-            }.use { site ->
-                val load = site.client().newSearchLoader()
-                load(LinovelibUrls.search(site.host, "Book"))
-                assertEquals(freshPage, load("${site.host}/search/Book_2.html").html)
-
-                assertEquals(10, site.requests.size)
-                assertGuardPairs(site, 1, 1, 2)
-                assertTickets(site, 1, 2, 3)
-                assertEquals(
-                    listOf("/search.html", "/search/Book_2.html", "/search/Book_2.html"),
-                    resultRequests(site).map { it.path }
-                )
-            }
-        }
-    }
-
-    @Test
-    fun `a valid empty result does not refresh the reused pair`() = runBlocking {
-        guardedSearchSite { path, _ ->
-            respond(200, searchPage(if (path == "/search.html") listOf("1") else emptyList()))
-        }.use { site ->
-            val load = site.client().newSearchLoader()
-            load(LinovelibUrls.search(site.host, "Book"))
-            val second = load("${site.host}/search/Book_2.html")
-            assertTrue(requireNotNull(LinovelibHtmlParser(site.host).parseListPage(second.html)).books.isEmpty())
-
-            assertEquals(6, site.requests.size)
-            assertGuardPairs(site, 1, 1)
-            assertTickets(site, 1, 2)
+            val result = site.client().loadSearchPage(LinovelibUrls.search(site.host, "Book"))
+            assertTrue(requireNotNull(LinovelibHtmlParser(site.host).parseListPage(result.html)).books.isEmpty())
+            assertEquals(listOf("searchkey=Book", "searchkey=Book"), site.requests.map { it.query })
         }
     }
 
@@ -325,30 +241,16 @@ class LinovelibHttpClientRequestTest {
     }
 
     @Test
-    fun `search obtains fresh guards and tickets and isolates cookies through redirects`() = runBlocking {
-        val guards = AtomicInteger()
+    fun searchPreservesTheEncodedQueryAndIsolatesCookiesThroughBookRedirects() = runBlocking {
         LinovelibHttpTestSite { exchange ->
-            val query = exchange.requestURI.rawQuery.orEmpty()
-            when {
-                exchange.requestURI.path == "/seed" -> {
+            when (exchange.requestURI.path) {
+                "/seed" -> {
                     exchange.responseHeaders.add("Set-Cookie", "session=normal; Path=/")
                     exchange.responseHeaders.add("Set-Cookie", "night=1; Path=/")
                     exchange.respond(200)
                 }
-                query == "search_guard=js" -> {
-                    val guard = guards.incrementAndGet()
-                    exchange.responseHeaders.add("Set-Cookie", "guardLeak=ignored; Path=/")
-                    exchange.respond(200, "document.cookie=\"jieqiSearchJs=js-$guard; path=/\";", "application/javascript")
-                }
-                query == "search_guard=css" -> {
-                    exchange.responseHeaders.add("Set-Cookie", "jieqiSearchCss=css-${guards.get()}; Path=/")
-                    exchange.respond(200, "body{}", "text/css")
-                }
-                query.startsWith("search_guard=redeem&r=") -> {
-                    exchange.responseHeaders.add("Set-Cookie", "jieqiSearchTicket=ticket-${guards.get()}; Path=/")
-                    exchange.respond(200)
-                }
-                query.startsWith("searchkey=") -> {
+                "/search.html" -> {
+                    exchange.responseHeaders.add("Set-Cookie", "temporary=search; Path=/")
                     exchange.responseHeaders.add("Location", "/novel/100.html")
                     exchange.respond(302)
                 }
@@ -358,30 +260,22 @@ class LinovelibHttpClientRequestTest {
             val client = site.client()
             client.loadHtml("${site.host}/seed")
             repeat(2) { attempt ->
-                val result = client.newSearchLoader()(LinovelibUrls.search(site.host, "川原 礫&+"))
+                val result = client.loadSearchPage(LinovelibUrls.search(site.host, "川原 礫&+"))
                 assertEquals("${site.host}/novel/100.html", result.finalUrl)
                 assertEquals("<h1 class=book-title>Book</h1>", result.html)
-                val requests = site.requests.drop(1 + attempt * 5).take(5)
-                assertEquals(listOf("/search.html", "/search.html", "/search.html", "/search.html", "/novel/100.html"), requests.map { it.path })
-                assertEquals("search_guard=js", requests[0].query)
-                assertEquals("search_guard=css", requests[1].query)
-                assertTrue(requests[2].query.orEmpty().startsWith("search_guard=redeem&r="))
-                assertEquals("searchkey=川原 礫&+", URLDecoder.decode(requests[3].query, "UTF-8"))
+                val requests = site.requests.drop(1 + attempt * 2).take(2)
+                assertEquals(listOf("/search.html", "/novel/100.html"), requests.map { it.path })
+                assertEquals("searchkey=川原 礫&+", URLDecoder.decode(requests.first().query, "UTF-8"))
                 requests.forEach {
                     assertTrue(it.headers.getValue("user-agent").contains("Chrome/135.0.0.0"))
                     assertEquals("${site.host}/", it.headers["referer"])
                     assertEquals("no-cache", it.headers["cache-control"])
                 }
-                assertTrue(requests[0].cookies.isEmpty())
-                assertTrue(requests[1].cookies.isEmpty())
-                val guard = attempt + 1
-                assertEquals(mapOf("night" to "0", "jieqiSearchJs" to "js-$guard", "jieqiSearchCss" to "css-$guard"), requests[2].cookies)
-                assertEquals(mapOf("jieqiSearchTicket" to "ticket-$guard"), requests[3].cookies)
-                assertEquals(requests[3].cookies, requests[4].cookies)
+                assertTrue(requests.first().cookies.isEmpty())
+                assertEquals(mapOf("temporary" to "search"), requests.last().cookies)
             }
             client.loadHtml("${site.host}/after")
             assertEquals(mapOf("session" to "normal", "night" to "1"), site.requests.last().cookies)
-            assertEquals(2, guards.get())
         }
     }
 
@@ -484,75 +378,4 @@ class LinovelibHttpClientRequestTest {
             assertEquals(mapOf("owner" to "first"), site.requests[2].cookies)
         }
     }
-
-    @Test
-    fun `missing guards stop search at the failed stage without marking offline`() = runBlocking {
-        for (missingStage in 1..3) {
-            val stages = AtomicInteger()
-            LinovelibHttpTestSite { exchange ->
-                val stage = stages.incrementAndGet()
-                if (stage < missingStage && stage == 2) exchange.responseHeaders.add("Set-Cookie", "jieqiSearchCss=css; Path=/")
-                exchange.respond(200, if (stage == 1 && stage < missingStage) "jieqiSearchJs=js" else "Missing guard")
-            }.use { site ->
-                val client = site.client()
-                val load = client.newSearchLoader()
-                assertTrue(runCatching { load(LinovelibUrls.search(site.host, "Book")) }.exceptionOrNull() is IllegalArgumentException)
-                assertEquals(missingStage, site.requests.size)
-                assertFalse(client.isOffLineFlow.value)
-            }
-        }
-    }
-
-    private fun guardedSearchSite(
-        issueTicket: (Int) -> Boolean = { true },
-        respondToPage: HttpExchange.(path: String, ticket: Int) -> Unit
-    ): LinovelibHttpTestSite {
-        var guards = 0
-        var redeems = 0
-        val availableTickets = mutableSetOf<Int>()
-        return LinovelibHttpTestSite { exchange ->
-            val query = exchange.requestURI.rawQuery.orEmpty()
-            when {
-                query == "search_guard=js" -> {
-                    val guard = ++guards
-                    exchange.respond(200, "document.cookie=\"jieqiSearchJs=js-$guard; path=/\";", "application/javascript")
-                }
-                query == "search_guard=css" -> {
-                    exchange.responseHeaders.add("Set-Cookie", "jieqiSearchCss=css-$guards; Path=/")
-                    exchange.respond(200, "body{}", "text/css")
-                }
-                query.startsWith("search_guard=redeem&r=") -> {
-                    val redeem = ++redeems
-                    if (issueTicket(redeem)) {
-                        availableTickets += redeem
-                        exchange.responseHeaders.add("Set-Cookie", "jieqiSearchTicket=ticket-$redeem; Path=/")
-                    }
-                    exchange.respond(200)
-                }
-                else -> {
-                    val ticket = exchange.requestHeaders.getFirst("Cookie").orEmpty()
-                        .removePrefix("jieqiSearchTicket=ticket-").toIntOrNull()
-                    if (ticket == null || !availableTickets.remove(ticket)) {
-                        exchange.respond(200, "")
-                    } else {
-                        exchange.respondToPage(exchange.requestURI.path, ticket)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun assertGuardPairs(site: LinovelibHttpTestSite, vararg expected: Int) {
-        val redeems = site.requests.filter { it.query?.startsWith("search_guard=redeem&r=") == true }
-        assertEquals(expected.map { guard ->
-            mapOf("night" to "0", "jieqiSearchJs" to "js-$guard", "jieqiSearchCss" to "css-$guard")
-        }, redeems.map { it.cookies })
-    }
-
-    private fun assertTickets(site: LinovelibHttpTestSite, vararg expected: Int) {
-        assertEquals(expected.map { mapOf("jieqiSearchTicket" to "ticket-$it") }, resultRequests(site).map { it.cookies })
-    }
-
-    private fun resultRequests(site: LinovelibHttpTestSite) =
-        site.requests.filter { it.query?.startsWith("search_guard=") != true }
 }

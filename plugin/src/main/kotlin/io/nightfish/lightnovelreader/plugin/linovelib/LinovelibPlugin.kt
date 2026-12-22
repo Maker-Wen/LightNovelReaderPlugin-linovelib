@@ -32,11 +32,15 @@ class LinovelibPlugin(
 
     override fun onLoad() {
         Log.i("LinovelibPlugin", "Linovelib plugin loaded")
+        source.reenabledSource = null
+        source.searchDialog.onLoad()
         sourceManager.registerWebDataSource(hostSource, WebDataSourceItem(source.id, "Linovelib", "linovelib.com"))
         migration.onLoad()
     }
 
     override fun onUnload() {
+        source.reenabledSource = { sourceManager.getWebDataSource().takeUnless { it === hostSource } }
+        source.searchDialog.onUnload()
         migration.onUnload()
         sourceManager.unregisterWebDataSource(source.id)
     }

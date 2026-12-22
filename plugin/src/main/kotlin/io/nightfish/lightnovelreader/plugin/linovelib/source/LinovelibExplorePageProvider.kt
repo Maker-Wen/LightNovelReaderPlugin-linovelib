@@ -17,6 +17,7 @@ internal class LinovelibExplorePageProvider(
     private val host: String = LinovelibUrls.HOST,
     private val metadata: LinovelibMetadataStore,
     private val loadHomepageRows: suspend () -> List<ParsedExploreRow>,
+    private val reenabledPages: () -> Map<String, ExploreExpandedPageDataSource> = { emptyMap() },
     private val listPageParser: (String) -> ParsedListPage? = { parser.parseListPage(it) }
 ) : AbstractDefaultExplorePageProvider() {
     private data class ExpandedPageDefinition(val title: String, val targetUrl: String?)
@@ -38,9 +39,11 @@ internal class LinovelibExplorePageProvider(
             val definitions = synchronized(definitionLock) { expandedPageDefinitions.toMap() }
             // ponytail: API 3 exposes a Map, so each read creates O(definitions) lightweight pages.
             // The host keeps one page per ViewModel; construction must never start I/O.
-            return definitions.mapValuesTo(linkedMapOf()) { (id, definition) ->
-                createExpandedPage(id, definition)
+            val pages = reenabledPages().toMutableMap()
+            for ((id, definition) in definitions) {
+                if (definition.targetUrl != null || id !in pages) pages[id] = createExpandedPage(id, definition)
             }
+            return pages
         }
 
     init {

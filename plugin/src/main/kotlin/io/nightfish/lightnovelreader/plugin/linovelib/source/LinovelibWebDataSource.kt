@@ -2,6 +2,7 @@ package io.nightfish.lightnovelreader.plugin.linovelib.source
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.book.BookVolumes
 import io.nightfish.lightnovelreader.api.book.ChapterContent
@@ -37,7 +38,12 @@ class LinovelibWebDataSource internal constructor(
 
     private val parser = LinovelibHtmlParser(host = LinovelibUrls.HOST)
     private val scope = CoroutineScope(Dispatchers.IO)
-    private val httpClient = LinovelibHttpClient(diagnostics = diagnostics)
+    internal val searchDialog = LinovelibSearchDialog(context)
+    private val httpClient = LinovelibHttpClient(
+        diagnostics = diagnostics,
+        searchPrompt = searchDialog,
+        searchNowMillis = SystemClock::elapsedRealtime
+    )
     private val loadHtml = htmlLoader ?: httpClient::loadHtml
     private val details = LinovelibBookDetails(
         loadHtml, parser, metadata = metadata
@@ -52,20 +58,28 @@ class LinovelibWebDataSource internal constructor(
     override val offLine: Boolean get() = httpClient.isOffLineFlow.value
     override val isOffLineFlow: StateFlow<Boolean> get() = httpClient.isOffLineFlow
     private val linovelibSearchProvider = LinovelibSearchProvider(
-        httpClient::newSearchLoader,
+        httpClient::loadSearchPage,
         parser,
         diagnostics,
         metadata,
         details
     )
-    override val searchProvider: SearchProvider get() = linovelibSearchProvider
+    // 阅读器按 ID 分别缓存首页和详情入口，重新启用后两者可能来自不同实例。
+    @Volatile internal var reenabledSource: (() -> WebBookDataSource?)? = null
+    private val currentSource get() = reenabledSource?.invoke()?.takeIf { it.id == id }
+    override val searchProvider: SearchProvider
+        get() = currentSource?.searchProvider ?: linovelibSearchProvider
     private val linovelibExplorePageProvider = LinovelibExplorePageProvider(
         httpClient::loadHtml,
         parser,
-        linovelibSearchProvider::searchRelated,
+        { searchProvider.searchRelated(it) },
         LinovelibUrls.HOST,
         metadata,
-        loadHomepageRows = httpClient::loadHomepageRows
+        loadHomepageRows = httpClient::loadHomepageRows,
+        reenabledPages = {
+            val current = currentSource?.explorePageProvider as? ExplorePageProvider.DefaultExplorePageProvider
+            current?.exploreExpandedPageDataSourceMap.orEmpty()
+        }
     )
     override val explorePageProvider: ExplorePageProvider get() = linovelibExplorePageProvider
     private val imageStore = LinovelibImageStore(
@@ -90,18 +104,16 @@ class LinovelibWebDataSource internal constructor(
 
     override suspend fun getBookInformation(id: String): BookInformation = withContext(Dispatchers.IO) {
         runCatching {
+            currentSource?.let { return@runCatching it.getBookInformation(id) }
             val redirected = metadata.takeSearchRedirect(id)
             if (redirected != null) {
                 diagnostics.info("BOOK_DETAIL_REUSE", mapOf("source" to "search-redirect", "bookId" to id))
             }
             (redirected ?: details.fetch(id))?.toMutableBookInformation()
-                ?.takeUnless(BookInformation::isEmpty)
-                ?: fallbackBookInformation(id)
-        }.getOrElse { error ->
+        }.onFailure { error ->
             error.rethrowIfCancellation()
             diagnostics.error("BOOK_ERROR", error, mapOf("bookId" to id))
-            fallbackBookInformation(id)
-        }
+        }.getOrNull()?.takeUnless(BookInformation::isEmpty) ?: fallbackBookInformation(id)
     }
 
     override suspend fun getBookVolumes(id: String): BookVolumes = withContext(Dispatchers.IO) {
@@ -154,6 +166,11 @@ class LinovelibWebDataSource internal constructor(
 
     internal fun openRelatedPage(tag: String, navController: Any?) {
         if (tag.isBlank()) return
+        val current = currentSource
+        if (current != null && metadata.relatedTarget(tag.trim()) == null) {
+            LinovelibHostDataSource.tagClickMethod.invoke(current, tag, navController)
+            return
+        }
         val pageId = linovelibExplorePageProvider.registerRelatedPage(tag)
         diagnostics.info("RELATED_NAV_START", mapOf("tag" to tag, "pageId" to pageId))
         LinovelibRelatedNavigation.navigate(checkNotNull(navController), pageId)

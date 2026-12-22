@@ -3,6 +3,7 @@ package io.nightfish.lightnovelreader.plugin.linovelib.source
 import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.web.search.SearchResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -68,23 +69,30 @@ class LinovelibSearchPaginationHostTest {
     }
 
     @Test
-    fun laterPageFailureRetainsTheDisplayedSummaryAndEndsWithoutDetailRequests() = runBlocking {
+    fun retryAfterAPartialSearchFetchesTheMissingPageAndCachesOnlyTheCompleteResult() = runBlocking {
         var requests = 0
-        val results = mutableListOf<SearchResult>()
         val provider = testSearchProvider(
-            htmlLoader = { error("A failed page must end the search before detail requests") },
+            htmlLoader = { error("No detail requests") },
             searchHtmlLoader = { url ->
                 requests++
-                LinovelibHtmlResponse(url, if (requests == 1) searchPage(listOf("1"), "/search/Book_2.html") else "")
+                LinovelibHtmlResponse(url, when {
+                    !url.endsWith("_2.html") -> searchPage(listOf("1"), "/search/Book_2.html")
+                    requests == 2 -> ""
+                    else -> searchPage(listOf("2"))
+                })
             }
         )
-        provider.search(provider.searchTypes.single(), "Book").collect { results += it }
-
+        suspend fun titles(): List<String> {
+            val results = provider.search(provider.searchTypes.single(), "Book").toList()
+            assertTrue(results.last() is SearchResult.End)
+            return results.dropLast(1).map { (it as SearchResult.MultipleBook).bookInformation.title }
+        }
+        assertEquals(listOf("Book 1"), titles())
         assertEquals(2, requests)
-        assertEquals(3, results.size)
-        assertEquals("Book 1", (results[0] as SearchResult.MultipleBook).bookInformation.title)
-        assertTrue(results[1] is SearchResult.Error)
-        assertTrue(results[2] is SearchResult.End)
+        repeat(2) {
+            assertEquals(listOf("Book 1", "Book 2"), titles())
+            assertEquals(4, requests)
+        }
     }
 
     @Test
