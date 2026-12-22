@@ -1,20 +1,22 @@
 package io.nightfish.lightnovelreader.plugin.linovelib.source
 
-/** Assemble the same shared detail/metadata dependencies as the production source. */
-internal fun testSearchProvider(
-    htmlLoader: suspend (String) -> String,
-    searchHtmlLoader: suspend (String) -> LinovelibHtmlResponse,
-    parser: LinovelibHtmlParser = LinovelibHtmlParser(),
+import android.content.ContextWrapper
+import java.io.File
+
+/** 只替换搜索和普通网页响应。首页推荐和在线检查仍使用真实网络。 */
+internal fun testWebDataSource(
+    metadata: LinovelibMetadataStore = LinovelibMetadataStore(),
     diagnostics: LinovelibDiagnostics = LinovelibDiagnostics { _, _, _, _ -> },
-    host: String = LinovelibUrls.HOST,
-    metadata: LinovelibMetadataStore = LinovelibMetadataStore()
-): LinovelibSearchProvider = LinovelibSearchProvider(
-    searchHtmlLoader,
-    parser,
-    diagnostics,
+    htmlLoader: suspend (String) -> String = { error("Unexpected page: $it") },
+    searchHtmlLoader: suspend (String) -> LinovelibHtmlResponse = { error("Unexpected search: $it") }
+) = LinovelibWebDataSource(
+    object : ContextWrapper(null) {
+        override fun getFilesDir() = File("/data/local/tmp/linovelib-host-test-unused")
+    },
     metadata,
-    LinovelibBookDetails(htmlLoader, parser, host, metadata),
-    host
+    diagnostics,
+    htmlLoader,
+    searchHtmlLoader
 )
 
 internal fun searchPage(ids: List<String>, next: String? = null): String = """

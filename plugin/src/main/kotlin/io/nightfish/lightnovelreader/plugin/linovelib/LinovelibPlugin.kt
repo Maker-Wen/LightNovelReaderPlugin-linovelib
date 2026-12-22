@@ -2,12 +2,14 @@ package io.nightfish.lightnovelreader.plugin.linovelib
 
 import android.content.Context
 import android.util.Log
+import io.nightfish.lightnovelreader.api.book.LocalBookDataSourceApi
 import io.nightfish.lightnovelreader.api.plugin.LightNovelReaderPlugin
 import io.nightfish.lightnovelreader.api.plugin.Plugin
 import io.nightfish.lightnovelreader.api.userdata.UserDataRepositoryApi
 import io.nightfish.lightnovelreader.api.web.WebDataSourceItem
 import io.nightfish.lightnovelreader.plugin.linovelib.source.LinovelibWebDataSource
 import io.nightfish.lightnovelreader.plugin.linovelib.source.LinovelibHostDataSource
+import io.nightfish.lightnovelreader.plugin.linovelib.source.LinovelibMetadataStore
 import io.nightfish.lightnovelreader.api.web.WebBookDataSourceManagerApi
 import io.nightfish.lightnovelreader.plugin.linovelib.migration.LinovelibMigrationController
 
@@ -23,10 +25,11 @@ import io.nightfish.lightnovelreader.plugin.linovelib.migration.LinovelibMigrati
 )
 class LinovelibPlugin(
     context: Context,
+    localBooks: LocalBookDataSourceApi,
     userData: UserDataRepositoryApi,
     private val sourceManager: WebBookDataSourceManagerApi,
 ) : LightNovelReaderPlugin {
-    private val source = LinovelibWebDataSource(context)
+    private val source = LinovelibWebDataSource(context, LinovelibMetadataStore(localBooks::getBookInformation))
     private val hostSource = LinovelibHostDataSource.wrap(source, source::openRelatedPage)
     private val migration = LinovelibMigrationController(context, userData)
 

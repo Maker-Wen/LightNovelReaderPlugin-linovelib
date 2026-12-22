@@ -5,7 +5,6 @@ import io.nightfish.lightnovelreader.api.book.BookInformation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.LocalDateTime
 
 class LinovelibBookMappingHostTest {
     @Test
@@ -21,7 +20,7 @@ class LinovelibBookMappingHostTest {
             assertEquals("Author", book.author)
             assertEquals("https://example.com/cover.jpg", book.coverUri.toString())
             assertEquals(listOf("作者：Author"), book.tags)
-            assertEquals(LocalDateTime.MIN, book.lastUpdated)
+            assertEquals("0001-01-01T00:00", book.lastUpdated.toString())
             assertEquals("", book.subtitle)
             assertEquals("", book.description)
             assertEquals("", book.publishingHouse)
@@ -44,7 +43,7 @@ class LinovelibBookMappingHostTest {
         assertEquals("Publisher", book.publishingHouse)
         assertEquals(385_000, book.wordCount.count)
         assertTrue(book.isComplete)
-        assertEquals(LocalDateTime.MIN, book.lastUpdated)
+        assertEquals("0001-01-01T00:00", book.lastUpdated.toString())
     }
 
     @Test

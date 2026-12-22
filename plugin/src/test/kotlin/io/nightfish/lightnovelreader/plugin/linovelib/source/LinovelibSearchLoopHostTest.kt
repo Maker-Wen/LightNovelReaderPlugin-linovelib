@@ -15,14 +15,11 @@ class LinovelibSearchLoopHostTest {
     @Test
     fun fragmentLinkBackToTheSamePageDoesNotSendAnotherRequest() = runBlocking {
         val requested = mutableListOf<String>()
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url ->
-                requested += url
-                assertEquals(first, url)
-                LinovelibHtmlResponse(url, searchPage(listOf("1"), "#results"))
-            }
-        )
+        val provider = testWebDataSource { url ->
+            requested += url
+            assertEquals(first, url)
+            LinovelibHtmlResponse(url, searchPage(listOf("1"), "#results"))
+        }.searchProvider
 
         val results = provider.search(provider.searchTypes.single(), "Book").toList()
 
@@ -37,14 +34,11 @@ class LinovelibSearchLoopHostTest {
             first to searchPage(listOf("1"), second),
             second to searchPage(listOf("2"), first)
         )
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url ->
-                requested += url
-                check(requested.size <= 4) { "Unexpected repeated request: $url" }
-                LinovelibHtmlResponse(url, pages.getValue(url))
-            }
-        )
+        val provider = testWebDataSource { url ->
+            requested += url
+            check(requested.size <= 4) { "Unexpected repeated request: $url" }
+            LinovelibHtmlResponse(url, pages.getValue(url))
+        }.searchProvider
 
         repeat(2) {
             val results = provider.search(provider.searchTypes.single(), "Book").toList()
@@ -61,10 +55,7 @@ class LinovelibSearchLoopHostTest {
             first to LinovelibHtmlResponse(firstAlias, searchPage(listOf("1"), second)),
             second to LinovelibHtmlResponse(firstAlias, searchPage(listOf("1"), "#"))
         )
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url -> requested += url; pages.getValue(url) }
-        )
+        val provider = testWebDataSource { url -> requested += url; pages.getValue(url) }.searchProvider
 
         val results = provider.search(provider.searchTypes.single(), "Book").toList()
 
@@ -83,10 +74,7 @@ class LinovelibSearchLoopHostTest {
             relativeSecond to LinovelibHtmlResponse(relativeSecond, searchPage(listOf("1", "2"), "3.html")),
             relativeThird to LinovelibHtmlResponse(relativeThird, searchPage(listOf("3"), "#"))
         )
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url -> requested += url; pages.getValue(url) }
-        )
+        val provider = testWebDataSource { url -> requested += url; pages.getValue(url) }.searchProvider
 
         repeat(2) {
             val results = provider.search(provider.searchTypes.single(), "Book").toList()

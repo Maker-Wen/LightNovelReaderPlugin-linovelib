@@ -115,21 +115,13 @@ class LinovelibRelatedSearchHostTest {
     fun relatedFallbackReturnsListSummariesWithoutFetchingDetails() = runBlocking {
         val keywords = mutableListOf<String>()
         val details = mutableListOf<String>()
-        val parser = LinovelibHtmlParser()
-        val search = testSearchProvider(
-            htmlLoader = { url -> details += url; error("Unexpected detail request") },
-            searchHtmlLoader = { keyword ->
-                keywords += keyword
-                val html = if (keyword.endsWith("/Author_2.html")) searchPage(listOf("100", "200"))
-                else searchPage(listOf("100", "100"), "/search/Author_2.html")
-                LinovelibHtmlResponse(keyword, html)
-            },
-            parser = parser, diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
-        )
-        val explore = LinovelibExplorePageProvider(
-            { error("No known list link") }, parser, search::searchRelated, metadata = LinovelibMetadataStore(),
-            loadHomepageRows = { error("Unexpected homepage load") }
-        )
+        val source = testWebDataSource(htmlLoader = { url -> details += url; error("Unexpected detail request") }) { keyword ->
+            keywords += keyword
+            val html = if (keyword.endsWith("/Author_2.html")) searchPage(listOf("100", "200"))
+            else searchPage(listOf("100", "100"), "/search/Author_2.html")
+            LinovelibHtmlResponse(keyword, html)
+        }
+        val explore = source.explorePageProvider as LinovelibExplorePageProvider
         val pageId = explore.registerRelatedPage("作者：\u3000 Author")
         val page = explore.exploreExpandedPageDataSourceMap.getValue(pageId)
 
@@ -152,14 +144,10 @@ class LinovelibRelatedSearchHostTest {
         for (keyword in listOf("3247", "${LinovelibUrls.HOST}/novel/3247.html", "SAO")) {
             val keywords = mutableListOf<String>()
             val details = mutableListOf<String>()
-            val search = testSearchProvider(
-                htmlLoader = { url -> details += url; error("Unexpected detail request") },
-                searchHtmlLoader = { query ->
-                    keywords += query
-                    LinovelibHtmlResponse("${LinovelibUrls.HOST}/novel/3247.html", "<h1 class=book-title>SAO</h1>")
-                },
-                parser = LinovelibHtmlParser(), diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
-            )
+            val search = testWebDataSource(htmlLoader = { url -> details += url; error("Unexpected detail request") }) { query ->
+                keywords += query
+                LinovelibHtmlResponse("${LinovelibUrls.HOST}/novel/3247.html", "<h1 class=book-title>SAO</h1>")
+            }.searchProvider
 
             val related = LinovelibRelatedExpandedPageDataSource(
                 search::searchRelated, LinovelibRelatedSearch.authorDisplayTag(" \u3000$keyword \u2003")
@@ -179,13 +167,9 @@ class LinovelibRelatedSearchHostTest {
     @Test
     fun relatedSearchDistinguishesEmptyResultsAndFailuresAndPropagatesCancellation() = runBlocking {
         for (html in listOf("<ol class=book-ol></ol>", "<h1>Verification required</h1>", null)) {
-            val search = testSearchProvider(
-                htmlLoader = { error("Unexpected detail request") },
-                searchHtmlLoader = {
-                    LinovelibHtmlResponse("${LinovelibUrls.HOST}/search.html", html ?: error("Network failure"))
-                },
-                parser = LinovelibHtmlParser(), diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
-            )
+            val search = testWebDataSource {
+                LinovelibHtmlResponse("${LinovelibUrls.HOST}/search.html", html ?: error("Network failure"))
+            }.searchProvider
             val results = search.searchRelated("Author").toList()
             assertEquals(2, results.size)
             if (html?.startsWith("<ol") == true) assertTrue(results.first() is SearchResult.Empty)
@@ -193,10 +177,7 @@ class LinovelibRelatedSearchHostTest {
             assertTrue(results.last() is SearchResult.End)
         }
         val cancelled = kotlin.coroutines.cancellation.CancellationException("Search cancelled")
-        val search = testSearchProvider(
-            htmlLoader = { error("Unexpected detail request") }, searchHtmlLoader = { throw cancelled },
-            parser = LinovelibHtmlParser(), diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
-        )
+        val search = testWebDataSource { throw cancelled }.searchProvider
         try {
             search.searchRelated("Author").toList()
             org.junit.Assert.fail("Cancellation must propagate")

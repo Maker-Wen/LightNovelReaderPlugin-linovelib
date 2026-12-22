@@ -1,12 +1,28 @@
 package io.nightfish.lightnovelreader.plugin.linovelib.source
 
+import io.nightfish.lightnovelreader.api.book.BookInformation
 import io.nightfish.lightnovelreader.api.book.MutableBookInformation
 import io.nightfish.lightnovelreader.api.book.WordCount
+import java.time.LocalDateTime
 import java.util.WeakHashMap
 
-/** Disposable metadata for one source instance; independent of the host's content cache. */
-internal class LinovelibMetadataStore {
+private val unknownUpdated = LinovelibDates.unknownLocalDate.atStartOfDay()
+
+/** 单个书源实例的临时数据，宿主已保存的详情只用于补全列表。 */
+internal class LinovelibMetadataStore(
+    private val readLocalBook: (suspend (String) -> BookInformation?)? = null
+) {
+    private class CardFields(private val lastUpdated: LocalDateTime, private val wordCount: WordCount) {
+        constructor(book: ParsedBookInformation) : this(book.lastUpdated.atStartOfDay(), WordCount(book.wordCount))
+
+        fun applyTo(card: MutableBookInformation, needsWordCount: Boolean) {
+            if (lastUpdated != LocalDateTime.MIN && lastUpdated != unknownUpdated) card.lastUpdated = lastUpdated
+            if (needsWordCount && wordCount.count > 0) card.wordCount = wordCount
+        }
+    }
+
     private val books = linkedMapOf<String, ParsedBookInformation>()
+    private val savedFields = linkedMapOf<String, CardFields?>()
     private val summaries = linkedMapOf<String, ParsedExploreBook>()
     private val relatedTargets = linkedMapOf<String, String>()
     private val volumeCovers = linkedMapOf<String, Map<String, String>>()
@@ -31,14 +47,16 @@ internal class LinovelibMetadataStore {
     @Synchronized
     fun rememberBook(book: ParsedBookInformation) {
         books.remember(book.id, book)
+        savedFields.remove(book.id)
         if (book.author.isNotBlank() && book.authorUrl.isNotBlank()) {
             relatedTargets.remember(LinovelibRelatedSearch.authorDisplayTag(book.author), book.authorUrl)
         }
         book.relatedLinks.forEach { (tag, target) ->
             relatedTargets.remember(tag, target)
         }
+        val fields = CardFields(book)
         activeCards.forEach { (card, needsWordCount) ->
-            if (card.id == book.id) card.applyDetailFields(book, needsWordCount)
+            if (card.id == book.id) fields.applyTo(card, needsWordCount)
         }
     }
 
@@ -62,13 +80,35 @@ internal class LinovelibMetadataStore {
         books.forEach { summaries.remember(it.id, it) }
     }
 
-    @Synchronized
-    fun createListCard(book: ParsedExploreBook): MutableBookInformation {
+    suspend fun createListCard(book: ParsedExploreBook): MutableBookInformation {
         val card = book.toParsedBookInformation().toMutableBookInformation()
         val needsWordCount = book.wordCount == 0
-        books[book.id]?.let { card.applyDetailFields(it, needsWordCount) }
-        activeCards[card] = needsWordCount
+        loadSavedFields(book.id)?.applyTo(card, needsWordCount)
+        synchronized(this) {
+            books[book.id]?.let { CardFields(it).applyTo(card, needsWordCount) }
+            activeCards[card] = needsWordCount
+        }
         return card
+    }
+
+    private suspend fun loadSavedFields(id: String): CardFields? {
+        val read = readLocalBook ?: return null
+        synchronized(this) {
+            if (id in books) return null
+            // 查不到也记住，避免重复搜索或展开书单时再次查库。
+            if (id in savedFields) return savedFields[id]
+        }
+        val saved = try {
+            read(id)?.let { CardFields(it.lastUpdated, it.wordCount) }
+        } catch (failure: Exception) {
+            failure.rethrowIfCancellation()
+            return null
+        }
+        synchronized(this) {
+            if (id in books) return null
+            savedFields.remember(id, saved)
+        }
+        return saved
     }
 
     @Synchronized
@@ -80,11 +120,6 @@ internal class LinovelibMetadataStore {
 
     @Synchronized
     fun relatedTarget(displayTag: String): String? = relatedTargets[displayTag]
-
-    private fun MutableBookInformation.applyDetailFields(book: ParsedBookInformation, needsWordCount: Boolean) {
-        if (book.lastUpdated != LinovelibDates.unknownLocalDate) lastUpdated = book.lastUpdated.atStartOfDay()
-        if (needsWordCount && book.wordCount > 0) wordCount = WordCount(book.wordCount)
-    }
 
     // Refresh write order explicitly. Reads must not prolong retention.
     private fun <T> LinkedHashMap<String, T>.remember(key: String, value: T) {

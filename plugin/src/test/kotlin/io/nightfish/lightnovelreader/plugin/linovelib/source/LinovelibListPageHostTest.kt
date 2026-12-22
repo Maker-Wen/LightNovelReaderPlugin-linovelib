@@ -21,13 +21,9 @@ class LinovelibListPageHostTest {
             """<ol class="book-ol"></ol>${book("1")}""" to SearchResult.MultipleBook::class.java
         ).forEach { (html, expected) ->
             val metadata = LinovelibMetadataStore()
-            val search = testSearchProvider(
-                htmlLoader = { error("List search must not fetch details") },
-                searchHtmlLoader = { LinovelibHtmlResponse("${LinovelibUrls.HOST}/search.html", html) },
-                parser = parser,
-                diagnostics = LinovelibDiagnostics { _, _, _, _ -> },
-                metadata = metadata
-            )
+            val search = testWebDataSource(metadata) {
+                LinovelibHtmlResponse("${LinovelibUrls.HOST}/search.html", html)
+            }.searchProvider
             val expanded = LinovelibLinkedExpandedPageDataSource("Books", url, testListPageLoader(parser) { html },
                 metadata = LinovelibMetadataStore())
             listOf(search.search(search.searchTypes.single(), "query").toList(), expanded.getResultFlow().toList()).forEach { results ->

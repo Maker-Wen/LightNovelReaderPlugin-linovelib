@@ -13,8 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LinovelibSearchResponseHostTest {
-    private val parser = LinovelibHtmlParser()
-
     @Test
     fun completedSearchReplaysAllPagesInOrderWithFreshBookObjects() = runBlocking {
         val requested = mutableListOf<String>()
@@ -26,17 +24,10 @@ class LinovelibSearchResponseHostTest {
             second to searchPage(listOf("1"), third),
             third to searchPage(listOf("2"))
         )
-        val metadata = LinovelibMetadataStore()
-        val provider = LinovelibSearchProvider(
-            searchHtmlLoader = { url ->
-                requested += url
-                LinovelibHtmlResponse(url, pages.getValue(url))
-            },
-            parser = parser,
-            diagnostics = LinovelibDiagnostics { _, _, _, _ -> },
-            metadata = metadata,
-            details = LinovelibBookDetails({ error("List search must not fetch details") }, parser, metadata = metadata)
-        )
+        val provider = testWebDataSource { url ->
+            requested += url
+            LinovelibHtmlResponse(url, pages.getValue(url))
+        }.searchProvider
         val initial = provider.search(provider.searchTypes.single(), "Book").toList()
         val repeated = provider.search(provider.searchTypes.single(), "\u3000 Book \u2003").toList()
         for (results in listOf(initial, repeated)) {
@@ -54,14 +45,11 @@ class LinovelibSearchResponseHostTest {
     fun dismissingVerificationEndsQuietlyWithoutCachingPartialPages() = runBlocking {
         for (partial in listOf(false, true)) {
             var attempts = 0
-            val provider = testSearchProvider(
-                htmlLoader = { error("No details") },
-                searchHtmlLoader = { url ->
-                    attempts++
-                    if (!partial || url.endsWith("_2.html")) throw SearchVerificationCancelled()
-                    LinovelibHtmlResponse(url, searchPage(listOf("1"), "/search/Book_2.html"))
-                }
-            )
+            val provider = testWebDataSource { url ->
+                attempts++
+                if (!partial || url.endsWith("_2.html")) throw SearchVerificationCancelled()
+                LinovelibHtmlResponse(url, searchPage(listOf("1"), "/search/Book_2.html"))
+            }.searchProvider
             repeat(2) {
                 val results = provider.search(provider.searchTypes.single(), "Book").toList()
                 assertTrue(results.last() is SearchResult.End)
@@ -75,13 +63,12 @@ class LinovelibSearchResponseHostTest {
     @Test
     fun failedVerificationDoesNotWritePrivateFormDataToTheLog() = runBlocking {
         val messages = mutableListOf<String>()
-        val provider = testSearchProvider(
-            htmlLoader = { error("No details") },
-            searchHtmlLoader = { throw IllegalArgumentException("Bad captcha URL ?challenge=private-form-data") },
-            diagnostics = LinovelibDiagnostics { _, _, text, error ->
-                messages += text + error?.message.orEmpty()
-            }
-        )
+        val diagnostics = LinovelibDiagnostics { _, _, text, error ->
+            messages += text + error?.message.orEmpty()
+        }
+        val provider = testWebDataSource(diagnostics = diagnostics) {
+            throw IllegalArgumentException("Bad captcha URL ?challenge=private-form-data")
+        }.searchProvider
         val results = provider.search(provider.searchTypes.single(), "Book").toList()
         assertTrue(results.first() is SearchResult.Error)
         assertTrue(results.last() is SearchResult.End)
@@ -94,15 +81,12 @@ class LinovelibSearchResponseHostTest {
         val first = LinovelibUrls.search(LinovelibUrls.HOST, "Book")
         for (failedHtml in listOf(null, "", "<h1>请完成验证</h1>")) {
             var requests = 0
-            val provider = testSearchProvider(
-                htmlLoader = { error("List search must not fetch details") },
-                searchHtmlLoader = { url ->
-                    requests++
-                    LinovelibHtmlResponse(url, if (url == first) {
-                        searchPage(listOf("1"), "/search/Book_2.html")
-                    } else failedHtml ?: error("Request failed"))
-                }
-            )
+            val provider = testWebDataSource { url ->
+                requests++
+                LinovelibHtmlResponse(url, if (url == first) {
+                    searchPage(listOf("1"), "/search/Book_2.html")
+                } else failedHtml ?: error("Request failed"))
+            }.searchProvider
             repeat(2) { attempt ->
                 val results = provider.search(provider.searchTypes.single(), "Book").toList()
                 assertEquals((attempt + 1) * 2, requests)
@@ -122,14 +106,12 @@ class LinovelibSearchResponseHostTest {
         val events = mutableListOf<String>()
         val requested = mutableListOf<String>()
         var cancelSecondPage = true
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url ->
-                requested += url
-                if (url == second && cancelSecondPage) throw cancelled
-                LinovelibHtmlResponse(url, if (url == first) searchPage(listOf("1"), second) else searchPage(listOf("2")))
-            }, diagnostics = LinovelibDiagnostics { _, _, message, _ -> events += message }
-        )
+        val diagnostics = LinovelibDiagnostics { _, _, message, _ -> events += message }
+        val provider = testWebDataSource(diagnostics = diagnostics) { url ->
+            requested += url
+            if (url == second && cancelSecondPage) throw cancelled
+            LinovelibHtmlResponse(url, if (url == first) searchPage(listOf("1"), second) else searchPage(listOf("2")))
+        }.searchProvider
         assertSame(cancelled, runCatching { provider.search(provider.searchTypes.single(), "Book").collect { results += it } }.exceptionOrNull())
         assertEquals(listOf(first, second), requested)
         assertEquals(1, results.size)
@@ -151,10 +133,7 @@ class LinovelibSearchResponseHostTest {
     fun completeEmptyListIsCachedButInvalidResponsesAreNot() = runBlocking {
         for ((html, cacheable) in listOf(searchPage(emptyList()) to true, "" to false, "<h1>请完成验证</h1>" to false)) {
             var requests = 0
-            val provider = testSearchProvider(
-                htmlLoader = { error("Empty search must not fetch details") },
-                searchHtmlLoader = { url -> requests++; LinovelibHtmlResponse(url, html) }
-            )
+            val provider = testWebDataSource { url -> requests++; LinovelibHtmlResponse(url, html) }.searchProvider
             repeat(2) {
                 val results = provider.search(provider.searchTypes.single(), "Book").toList()
                 assertEquals(2, results.size)
@@ -168,13 +147,10 @@ class LinovelibSearchResponseHostTest {
     @Test
     fun missingNextLinkDoesNotCacheAListThatAdvertisesMorePages() = runBlocking {
         var requests = 0
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url ->
-                requests++
-                LinovelibHtmlResponse(url, searchPage(listOf("1")) + "<div id=pagelink>第1/2页</div>")
-            }
-        )
+        val provider = testWebDataSource { url ->
+            requests++
+            LinovelibHtmlResponse(url, searchPage(listOf("1")) + "<div id=pagelink>第1/2页</div>")
+        }.searchProvider
         repeat(2) {
             val results = provider.search(provider.searchTypes.single(), "Book").toList()
             assertEquals("1", (results[0] as SearchResult.MultipleBook).bookInformation.id)
@@ -187,11 +163,9 @@ class LinovelibSearchResponseHostTest {
     fun relatedKeywordSharesTheCompleteListAndRestoresSummaryMetadataOnHit() = runBlocking {
         var requests = 0
         val metadata = LinovelibMetadataStore()
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url -> requests++; LinovelibHtmlResponse(url, searchPage(listOf("1"))) },
-            metadata = metadata
-        )
+        val provider = testWebDataSource(metadata) { url ->
+            requests++; LinovelibHtmlResponse(url, searchPage(listOf("1")))
+        }.searchProvider
 
         val initial = provider.searchRelated("Book").toList()
         assertTrue(initial.first() is SearchResult.MultipleBook)
@@ -209,17 +183,14 @@ class LinovelibSearchResponseHostTest {
     fun searchPreservesCrossPageEntriesAndKeepsTheExistingSinglePageParsing() = runBlocking {
         val requested = mutableListOf<String>()
         val nextUrl = "${LinovelibUrls.HOST}/search/Book_2.html"
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = { url ->
-                requested += url
-                LinovelibHtmlResponse(url, if (requested.size == 1) {
-                    searchPage(listOf("1", "2", "1"), "/search/Book_2.html")
-                } else {
-                    searchPage(listOf("2", "3", "2"), "#")
-                })
-            }
-        )
+        val provider = testWebDataSource { url ->
+            requested += url
+            LinovelibHtmlResponse(url, if (requested.size == 1) {
+                searchPage(listOf("1", "2", "1"), "/search/Book_2.html")
+            } else {
+                searchPage(listOf("2", "3", "2"), "#")
+            })
+        }.searchProvider
 
         val results = provider.search(provider.searchTypes.single(), "Book").toList()
 
@@ -231,23 +202,18 @@ class LinovelibSearchResponseHostTest {
 
     @Test
     fun searchPageMetadataDoesNotReplaceTheReturnedSearchResults() = runBlocking {
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not fetch details") },
-            searchHtmlLoader = {
-                LinovelibHtmlResponse(
-                    finalUrl = "https://www.bilinovel.com/search.html?searchkey=example",
-                    html = """
-                        <html><head>
-                          <meta property="og:url" content="https://www.bilinovel.com/novel/3768.html">
-                        </head><body><ol class="book-ol"><li class="book-li">
-                          <a class="book-layout" href="/novel/1667.html"><h4 class="book-title">SAO</h4></a>
-                        </li></ol></body></html>
-                    """.trimIndent()
-                )
-            },
-            parser = parser,
-            diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
-        )
+        val provider = testWebDataSource {
+            LinovelibHtmlResponse(
+                finalUrl = "https://www.bilinovel.com/search.html?searchkey=example",
+                html = """
+                    <html><head>
+                      <meta property="og:url" content="https://www.bilinovel.com/novel/3768.html">
+                    </head><body><ol class="book-ol"><li class="book-li">
+                      <a class="book-layout" href="/novel/1667.html"><h4 class="book-title">SAO</h4></a>
+                    </li></ol></body></html>
+                """.trimIndent()
+            )
+        }.searchProvider
 
         val results = provider.search(provider.searchTypes.single(), "example").toList()
 
@@ -260,18 +226,13 @@ class LinovelibSearchResponseHostTest {
     fun redirectedSearchEmitsDirectBookAndEndWithoutASecondRequest() = runBlocking {
         val detailRequests = mutableListOf<String>()
         var searchRequests = 0
-        val provider = testSearchProvider(
-            htmlLoader = { url -> detailRequests += url; "" },
-            searchHtmlLoader = {
-                searchRequests++
-                LinovelibHtmlResponse(
-                    finalUrl = "https://www.bilinovel.com/novel/3768.html",
-                    html = "<html><body></body></html>"
-                )
-            },
-            parser = parser,
-            diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
-        )
+        val provider = testWebDataSource(htmlLoader = { url -> detailRequests += url; "" }) {
+            searchRequests++
+            LinovelibHtmlResponse(
+                finalUrl = "https://www.bilinovel.com/novel/3768.html",
+                html = "<html><body></body></html>"
+            )
+        }.searchProvider
 
         repeat(2) {
             val results = provider.search(provider.searchTypes.single(), "男性禁入").toList()
@@ -287,18 +248,19 @@ class LinovelibSearchResponseHostTest {
     @Test
     fun providerNormalizesUnicodeWhitespaceInUserQueries() = runBlocking {
         val requested = mutableListOf<String>()
-        val provider = testSearchProvider(
-            htmlLoader = { error("ID-only search must not fetch details") },
-            searchHtmlLoader = { query ->
-                requested += query
-                LinovelibHtmlResponse("${LinovelibUrls.HOST}/novel/3768.html", "")
-            }
-        )
+        val provider = testWebDataSource { query ->
+            requested += query
+            LinovelibHtmlResponse("${LinovelibUrls.HOST}/novel/3768.html", "")
+        }.searchProvider
 
         val direct = provider.search(provider.searchTypes.single(), "\u3000 3247 \u2003").toList()
         assertEquals("3247", (direct.first() as SearchResult.SingleBook).bookId)
         val empty = provider.search(provider.searchTypes.single(), " \u3000\u2003 ").toList()
         assertTrue(empty.first() is SearchResult.Empty)
+        for (results in listOf(direct, empty)) {
+            assertEquals(2, results.size)
+            assertTrue(results.last() is SearchResult.End)
+        }
         assertTrue(requested.isEmpty())
 
         val redirected = provider.search(provider.searchTypes.single(), "\u3000 SAO \u2003").toList()
@@ -308,12 +270,7 @@ class LinovelibSearchResponseHostTest {
 
     @Test
     fun failedSearchRequestsEmitErrorAndEnd() = runBlocking {
-        val provider = testSearchProvider(
-            htmlLoader = { "" },
-            searchHtmlLoader = { error("Search request failed") },
-            parser = parser,
-            diagnostics = LinovelibDiagnostics { _, _, _, _ -> }
-        )
+        val provider = testWebDataSource { error("Search request failed") }.searchProvider
         val results = provider.search(provider.searchTypes.single(), "query").toList()
         assertTrue(results.first() is SearchResult.Error)
         assertTrue(results.last() is SearchResult.End)

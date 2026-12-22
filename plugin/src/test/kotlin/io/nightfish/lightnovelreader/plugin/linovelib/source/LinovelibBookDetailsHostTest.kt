@@ -1,7 +1,6 @@
 package io.nightfish.lightnovelreader.plugin.linovelib.source
 
 import android.content.Context
-import android.content.ContextWrapper
 import io.nightfish.lightnovelreader.api.web.search.SearchResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -9,7 +8,6 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 
 class LinovelibBookDetailsHostTest {
     @Test
@@ -74,32 +72,24 @@ class LinovelibBookDetailsHostTest {
 
     @Test
     fun canonicalSearchRedirectSuppliesFullDetailsForTheMatchingBookOnlyOnce() = runBlocking {
-        val metadata = LinovelibMetadataStore()
         val host = LinovelibUrls.HOST
         val detailUrl = LinovelibUrls.book(host, "1")
         val unrelatedUrl = LinovelibUrls.book(host, "2")
         val requests = mutableListOf<String>()
-        val source = source(metadata, mutableListOf()) { url ->
-            requests += url
-            detail(if (url == unrelatedUrl) "Other book" else "Fresh detail")
-        }
         val redirectedHtml = """
             ${detail("Redirected")}
             <div id="bookSummary"><content>Full synopsis from the redirect</content></div>
             <div class="book-detail-info"><span class="book-meta book-layout-inline">72.1万字</span></div>
             <div class="book-status">最后更新 2026-10-20</div>
         """.trimIndent()
-        val provider = testSearchProvider(
-            htmlLoader = { url ->
-                requests += url
-                error("Redirect must not request details")
-            },
-            searchHtmlLoader = { url ->
-                requests += url
-                LinovelibHtmlResponse(detailUrl, redirectedHtml)
-            },
-            metadata = metadata
-        )
+        val source = testWebDataSource(htmlLoader = { url ->
+            requests += url
+            detail(if (url == unrelatedUrl) "Other book" else "Fresh detail")
+        }) { url ->
+            requests += url
+            LinovelibHtmlResponse(detailUrl, redirectedHtml)
+        }
+        val provider = source.searchProvider
         val searchUrl = LinovelibUrls.search(host, "query")
 
         val results = provider.search(provider.searchTypes.single(), "query").toList()
@@ -128,18 +118,11 @@ class LinovelibBookDetailsHostTest {
         val detailUrl = LinovelibUrls.book(LinovelibUrls.HOST, "1")
         var html = detail("Redirected")
         val requests = mutableListOf<String>()
-        val provider = testSearchProvider(
-            htmlLoader = { url ->
-                requests += url
-                error("Redirect must not request details")
-            },
-            searchHtmlLoader = { LinovelibHtmlResponse(detailUrl, html) },
-            metadata = metadata
-        )
-        val source = source(metadata, mutableListOf()) { url ->
+        val source = testWebDataSource(metadata, htmlLoader = { url ->
             requests += url
             detail("Fresh detail")
-        }
+        }) { LinovelibHtmlResponse(detailUrl, html) }
+        val provider = source.searchProvider
 
         val invalidPages = listOf(
             "<html>Verification required</html>",
@@ -159,20 +142,12 @@ class LinovelibBookDetailsHostTest {
 
     @Test
     fun noncanonicalRedirectCanRenderACardButOpeningItStillFetchesDetails() = runBlocking {
-        val metadata = LinovelibMetadataStore()
         val requests = mutableListOf<String>()
-        val provider = testSearchProvider(
-            htmlLoader = { url ->
-                requests += url
-                error("Redirect must not request details")
-            },
-            searchHtmlLoader = { LinovelibHtmlResponse("https://example.test/novel/1.html", detail("Redirected")) },
-            metadata = metadata
-        )
-        val source = source(metadata, mutableListOf()) { url ->
+        val source = testWebDataSource(htmlLoader = { url ->
             requests += url
             detail("Fresh detail")
-        }
+        }) { LinovelibHtmlResponse("https://example.test/novel/1.html", detail("Redirected")) }
+        val provider = source.searchProvider
 
         val results = provider.search(provider.searchTypes.single(), "query").toList()
         val card = (results.first() as SearchResult.MultipleBook).bookInformation
@@ -209,12 +184,7 @@ class LinovelibBookDetailsHostTest {
         metadata: LinovelibMetadataStore,
         events: MutableList<String>,
         load: suspend (String) -> String
-    ) = LinovelibWebDataSource(
-        object : ContextWrapper(null) {
-            // The constructor only retains this path; these tests never localize images.
-            override fun getFilesDir() = File("/data/local/tmp/linovelib-book-details-unused")
-        }, metadata, LinovelibDiagnostics { _, _, message, _ -> events += message }, load
-    )
+    ) = testWebDataSource(metadata, LinovelibDiagnostics { _, _, message, _ -> events += message }, load)
 
     private fun detail(title: String) =
         "<h1 class=\"book-title\">$title</h1><span class=\"authorname\"><a href=\"/author/a.html\">Author</a></span>"

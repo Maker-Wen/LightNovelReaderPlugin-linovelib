@@ -30,11 +30,12 @@ internal val LINOVELIB_SOURCE_ID = "linovelib".hashCode()
 class LinovelibWebDataSource internal constructor(
     context: Context,
     private val metadata: LinovelibMetadataStore,
-    private val diagnostics: LinovelibDiagnostics,
-    htmlLoader: (suspend (String) -> String)?
+    private val diagnostics: LinovelibDiagnostics = LinovelibDiagnostics(),
+    htmlLoader: (suspend (String) -> String)? = null,
+    searchHtmlLoader: (suspend (String) -> LinovelibHtmlResponse)? = null
 ) : WebBookDataSource {
     // Keep the host's public injection constructor unchanged.
-    constructor(context: Context) : this(context, LinovelibMetadataStore(), LinovelibDiagnostics(), null)
+    constructor(context: Context) : this(context, LinovelibMetadataStore())
 
     private val parser = LinovelibHtmlParser(host = LinovelibUrls.HOST)
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -58,7 +59,7 @@ class LinovelibWebDataSource internal constructor(
     override val offLine: Boolean get() = httpClient.isOffLineFlow.value
     override val isOffLineFlow: StateFlow<Boolean> get() = httpClient.isOffLineFlow
     private val linovelibSearchProvider = LinovelibSearchProvider(
-        httpClient::loadSearchPage,
+        searchHtmlLoader ?: httpClient::loadSearchPage,
         parser,
         diagnostics,
         metadata,
@@ -70,7 +71,7 @@ class LinovelibWebDataSource internal constructor(
     override val searchProvider: SearchProvider
         get() = currentSource?.searchProvider ?: linovelibSearchProvider
     private val linovelibExplorePageProvider = LinovelibExplorePageProvider(
-        httpClient::loadHtml,
+        loadHtml,
         parser,
         { searchProvider.searchRelated(it) },
         LinovelibUrls.HOST,

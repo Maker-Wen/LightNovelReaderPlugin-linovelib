@@ -98,11 +98,12 @@ class LinovelibVolumeCoverHostTest {
             val events = mutableListOf<String>()
             val requests = mutableListOf<String>()
             val source = LinovelibWebDataSource(
-                context, LinovelibMetadataStore(), LinovelibDiagnostics { _, _, message, _ -> events += message }
-            ) { url ->
-                requests += url
-                document.outerHtml()
-            }
+                context, LinovelibMetadataStore(), LinovelibDiagnostics { _, _, message, _ -> events += message },
+                htmlLoader = { url ->
+                    requests += url
+                    document.outerHtml()
+                }
+            )
             val volumes = source.getBookVolumes("5209").volumes
             assertEquals(4, volumes.size)
             val volume = volumes.first()

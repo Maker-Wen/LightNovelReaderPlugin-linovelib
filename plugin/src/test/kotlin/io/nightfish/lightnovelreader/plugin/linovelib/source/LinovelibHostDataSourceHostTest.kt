@@ -1,6 +1,5 @@
 package io.nightfish.lightnovelreader.plugin.linovelib.source
 
-import android.content.ContextWrapper
 import io.nightfish.lightnovelreader.api.web.WebBookDataSource
 import io.nightfish.lightnovelreader.api.web.search.SearchResult
 import kotlinx.coroutines.CancellationException
@@ -8,7 +7,6 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 
 /** Run against the installed host: the Maven API cannot reproduce the renamed callback type. */
 class LinovelibHostDataSourceHostTest {
@@ -19,11 +17,8 @@ class LinovelibHostDataSourceHostTest {
         val local = cached.searchProvider
         val retained = cached.explorePageProvider as LinovelibExplorePageProvider
         val pageId = retained.registerRelatedPage("作者：86")
-        val replacement = object : WebBookDataSource by source({ "<h1 class=book-title>New title</h1>" }) {
-            override val searchProvider = testSearchProvider(
-                htmlLoader = { error("No details") },
-                searchHtmlLoader = { url -> LinovelibHtmlResponse(url, searchPage(listOf("123"))) }
-            )
+        val replacement = testWebDataSource(htmlLoader = { "<h1 class=book-title>New title</h1>" }) { url ->
+            LinovelibHtmlResponse(url, searchPage(listOf("123")))
         }
         original.reenabledSource = { replacement }
         assertSame(replacement.searchProvider, cached.searchProvider)
@@ -111,12 +106,5 @@ class LinovelibHostDataSourceHostTest {
     }
 
     private fun source(load: suspend (String) -> String = { "<h1 class=\"book-title\">Live title</h1>" }) =
-        LinovelibWebDataSource(
-            object : ContextWrapper(null) {
-                override fun getFilesDir() = File("/data/local/tmp/linovelib-navigation-host-test-unused")
-            },
-            LinovelibMetadataStore(),
-            LinovelibDiagnostics { _, _, _, _ -> },
-            load,
-        )
+        testWebDataSource(htmlLoader = load)
 }

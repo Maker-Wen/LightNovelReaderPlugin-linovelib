@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-import java.time.LocalDateTime
 
 class LinovelibMetadataFlowHostTest {
     @Test
@@ -47,7 +46,7 @@ class LinovelibMetadataFlowHostTest {
             assertEquals("Book $id", fallback.title)
             assertEquals(listOf("作者：Writer"), fallback.tags)
             assertEquals(LinovelibUrls.cover(LinovelibUrls.HOST, "$id"), fallback.coverUri.toString())
-            assertEquals(LocalDateTime.MIN, fallback.lastUpdated)
+            assertEquals("0001-01-01T00:00", fallback.lastUpdated.toString())
         }
         (13..300).forEach { id ->
             assertNull("Wenku must not record hidden book $id", metadata.fallbackBookInformation("$id"))
@@ -120,11 +119,7 @@ class LinovelibMetadataFlowHostTest {
     @Test
     fun searchesRememberListSummariesWithoutRequestingDetails() = runBlocking {
         val metadata = LinovelibMetadataStore()
-        val provider = testSearchProvider(
-            htmlLoader = { error("List search must not request details") },
-            searchHtmlLoader = { LinovelibHtmlResponse(it, row(1) + row(2)) },
-            metadata = metadata
-        )
+        val provider = testWebDataSource(metadata) { LinovelibHtmlResponse(it, row(1) + row(2)) }.searchProvider
         val results = provider.search(provider.searchTypes.single(), "query").toList()
 
         assertEquals(listOf("Book 1", "Book 2"), results.filterIsInstance<SearchResult.MultipleBook>()
@@ -138,11 +133,9 @@ class LinovelibMetadataFlowHostTest {
     fun relatedSearchAcceptsRedirectHtmlAndRejectsInvalidRedirectWithoutEagerDetails() = runBlocking {
         val metadata = LinovelibMetadataStore()
         var html = detail("Known")
-        val provider = testSearchProvider(
-            { error("Redirect must not request details") },
-            { LinovelibHtmlResponse("${LinovelibUrls.HOST}/novel/1.html", html) },
-            metadata = metadata
-        )
+        val provider = testWebDataSource(metadata) {
+            LinovelibHtmlResponse("${LinovelibUrls.HOST}/novel/1.html", html)
+        }.searchProvider
         val result = provider.searchRelated("query").toList().first() as SearchResult.MultipleBook
         assertEquals("Known", result.bookInformation.title)
         html = detail("").replace("/author/a.html", "/author/invalid.html")

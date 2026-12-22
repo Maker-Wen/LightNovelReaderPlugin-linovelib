@@ -6,7 +6,6 @@ import io.nightfish.lightnovelreader.api.book.ChapterInformation
 import io.nightfish.lightnovelreader.api.book.MutableBookInformation
 import io.nightfish.lightnovelreader.api.book.Volume
 import io.nightfish.lightnovelreader.api.book.WordCount
-import java.time.LocalDateTime
 
 internal fun ParsedExploreBook.toParsedBookInformation() = ParsedBookInformation(
     id = id,
@@ -33,7 +32,7 @@ internal fun ParsedBookInformation.toMutableBookInformation(): MutableBookInform
         tags = LinovelibRelatedSearch.displayTags(author, tags),
         publishingHouse = publishingHouse,
         wordCount = WordCount(wordCount),
-        lastUpdated = if (lastUpdated == LinovelibDates.unknownLocalDate) LocalDateTime.MIN else lastUpdated.atStartOfDay(),
+        lastUpdated = lastUpdated.atStartOfDay(),
         isComplete = isComplete
     )
 

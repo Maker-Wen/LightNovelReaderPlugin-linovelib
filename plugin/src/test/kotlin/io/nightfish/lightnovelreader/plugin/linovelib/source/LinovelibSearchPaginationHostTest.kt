@@ -14,16 +14,13 @@ class LinovelibSearchPaginationHostTest {
         val events = mutableListOf<String>()
         val displayed = mutableListOf<BookInformation>()
         var pages = 0
-        val provider = testSearchProvider(
-            htmlLoader = { url -> fail("Unexpected detail request: $url"); "" },
-            searchHtmlLoader = { url ->
-                pages++
-                events += "page $pages"
-                LinovelibHtmlResponse(url, if (pages == 1) {
-                    searchPage(listOf("1"), "/search/Book_2.html")
-                } else searchPage(listOf("1", "2"), "#").replace("Book 1", "Page 2 Book 1"))
-            }
-        )
+        val provider = testWebDataSource { url ->
+            pages++
+            events += "page $pages"
+            LinovelibHtmlResponse(url, if (pages == 1) {
+                searchPage(listOf("1"), "/search/Book_2.html")
+            } else searchPage(listOf("1", "2"), "#").replace("Book 1", "Page 2 Book 1"))
+        }.searchProvider
 
         provider.search(provider.searchTypes.single(), "Book").collect { result ->
             when (result) {
@@ -51,11 +48,9 @@ class LinovelibSearchPaginationHostTest {
         metadata.rememberBook(parser.parseBookInformation("1", "<h1 class=book-title>Known detail</h1>"))
         metadata.rememberBooks(listOf(ParsedExploreBook("2", "Old summary", "", "")))
         val displayed = mutableListOf<BookInformation>()
-        val provider = testSearchProvider(
-            htmlLoader = { url -> fail("Unexpected detail request: $url"); "" },
-            searchHtmlLoader = { url -> LinovelibHtmlResponse(url, searchPage(listOf("1", "2"))) },
-            metadata = metadata
-        )
+        val provider = testWebDataSource(metadata) { url ->
+            LinovelibHtmlResponse(url, searchPage(listOf("1", "2")))
+        }.searchProvider
 
         provider.search(provider.searchTypes.single(), "Book").collect { result ->
             if (result is SearchResult.MultipleBook) {
@@ -71,17 +66,14 @@ class LinovelibSearchPaginationHostTest {
     @Test
     fun retryAfterAPartialSearchFetchesTheMissingPageAndCachesOnlyTheCompleteResult() = runBlocking {
         var requests = 0
-        val provider = testSearchProvider(
-            htmlLoader = { error("No detail requests") },
-            searchHtmlLoader = { url ->
-                requests++
-                LinovelibHtmlResponse(url, when {
-                    !url.endsWith("_2.html") -> searchPage(listOf("1"), "/search/Book_2.html")
-                    requests == 2 -> ""
-                    else -> searchPage(listOf("2"))
-                })
-            }
-        )
+        val provider = testWebDataSource { url ->
+            requests++
+            LinovelibHtmlResponse(url, when {
+                !url.endsWith("_2.html") -> searchPage(listOf("1"), "/search/Book_2.html")
+                requests == 2 -> ""
+                else -> searchPage(listOf("2"))
+            })
+        }.searchProvider
         suspend fun titles(): List<String> {
             val results = provider.search(provider.searchTypes.single(), "Book").toList()
             assertTrue(results.last() is SearchResult.End)
@@ -100,13 +92,10 @@ class LinovelibSearchPaginationHostTest {
         val cancelled = CancellationException("Search cancelled")
         val results = mutableListOf<SearchResult>()
         var pageRequests = 0
-        val provider = testSearchProvider(
-            htmlLoader = { error("Cancelled search must not fetch details") },
-            searchHtmlLoader = { url ->
-                if (++pageRequests == 2) throw cancelled
-                LinovelibHtmlResponse(url, searchPage(listOf("1", "2"), "/search/Book_2.html"))
-            }
-        )
+        val provider = testWebDataSource { url ->
+            if (++pageRequests == 2) throw cancelled
+            LinovelibHtmlResponse(url, searchPage(listOf("1", "2"), "/search/Book_2.html"))
+        }.searchProvider
         val failure = runCatching {
             provider.search(provider.searchTypes.single(), "Book").collect { results += it }
         }.exceptionOrNull()
@@ -121,13 +110,10 @@ class LinovelibSearchPaginationHostTest {
     fun collectorFailureStopsBeforeTheNextPageOrDetails() = runBlocking {
         val failure = IllegalStateException("Collector failed")
         var requests = 0
-        val provider = testSearchProvider(
-            htmlLoader = { error("Collector failure must stop detail requests") },
-            searchHtmlLoader = { url ->
-                requests++
-                LinovelibHtmlResponse(url, searchPage(listOf("1"), "/search/Book_2.html"))
-            }
-        )
+        val provider = testWebDataSource { url ->
+            requests++
+            LinovelibHtmlResponse(url, searchPage(listOf("1"), "/search/Book_2.html"))
+        }.searchProvider
         assertSame(failure, runCatching {
             provider.search(provider.searchTypes.single(), "Book").collect { throw failure }
         }.exceptionOrNull())
