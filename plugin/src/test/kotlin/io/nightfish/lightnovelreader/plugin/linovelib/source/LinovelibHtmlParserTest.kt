@@ -317,6 +317,7 @@ class LinovelibHtmlParserTest {
             val chapter = parser.parseChapterContent(
                 pageId.substringBefore('_'), html, "${LinovelibUrls.HOST}/novel/5473/$pageId.html"
             )
+            assertTrue(pageId, chapter.loadFailed)
             assertEquals(pageId, listOf(ParsedContentBlock.Text(expectedText)), chapter.blocks)
         }
     }
@@ -327,6 +328,7 @@ class LinovelibHtmlParserTest {
         val chapter = parser.parseChapterContent(
             "342690", html, "${LinovelibUrls.HOST}/novel/5473/342690.html"
         )
+        assertTrue(chapter.loadFailed)
         assertEquals(
             listOf(ParsedContentBlock.Text("而那津美并未责怪空良，只是将爱海昨日的状况一一记在笔记本上")),
             chapter.blocks

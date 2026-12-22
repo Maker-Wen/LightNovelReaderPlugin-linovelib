@@ -44,7 +44,8 @@ internal data class ParsedChapterContent(
     val previousChapterId: String,
     val nextChapterId: String,
     val nextPageUrl: String,
-    val blocks: List<ParsedContentBlock>
+    val blocks: List<ParsedContentBlock>,
+    val loadFailed: Boolean = false
 )
 
 internal data class ParsedExploreRow(
@@ -159,7 +160,10 @@ internal class LinovelibHtmlParser(
             "Unrecognized Linovelib chapter page: $baseUrl"
         }
         content.select(".cgo, center, script, style, ins").remove()
-        val orderedElements = restoreParagraphs(chapterId, content.children())
+        val elements = content.children()
+        // 原站会用 HTTP 200 返回截断的正文。按网页原顺序检查末段，避免误判脚本和页脚。
+        val lastParagraph = elements.lastOrNull { it.normalName() == "p" }?.text().orEmpty()
+        val orderedElements = restoreParagraphs(chapterId, elements)
         val blocks = orderedElements.flatMap(::parseContentBlocks)
         val readParams = document.select("script")
             .joinToString("\n") { it.data() }
@@ -172,7 +176,9 @@ internal class LinovelibHtmlParser(
             previousChapterId = chapterIdFromHref(previousUrl).orEmpty(),
             nextChapterId = chapterIdFromHref(nextUrl).orEmpty(),
             nextPageUrl = nextUrl,
-            blocks = blocks
+            blocks = blocks,
+            loadFailed = lastParagraph.endsWith("（內容加載失敗！請刷新或更換瀏覽器）") ||
+                lastParagraph.endsWith("（内容加载失败！请刷新或更换浏览器）")
         )
     }
 

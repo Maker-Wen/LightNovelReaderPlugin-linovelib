@@ -253,6 +253,7 @@ internal suspend fun getChapterContentPages(
             html = response.html,
             baseUrl = finalUrl
         )
+        require(!page.loadFailed) { "Incomplete Linovelib chapter page: $finalUrl" }
         pages.add(page)
         val candidate = page.nextPageUrl.takeIf(String::isNotBlank)
             ?.let { URI(finalUrl).resolve(it).toString() }.orEmpty()

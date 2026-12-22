@@ -156,7 +156,7 @@ WebDataSource 让搜索、书单和详情共用同一个 MetadataStore，搜索�
 
 ## 正文与兼容边界
 
-正文分页由 `LinovelibWebDataSource.kt` 内的 `getChapterContentPages` 编排：根据最终 URL 识别同章分页，再经过段落与内容格式化、图片本地化，构建宿主正文组件。修改展开页分页不应连带改变章节编号、同章分页识别或段落还原算法。
+正文分页由 `LinovelibWebDataSource.kt` 内的 `getChapterContentPages` 编排。解析器在还原段落顺序前检查正文末段。如果任一页带有原站明确的加载失败提示，即使 HTTP 状态为 200，也将整章按加载失败处理，让宿主保留本地正文。正常页面仍按最终 URL 识别同章分页，完成格式化和图片本地化后再构建宿主正文组件。修改展开页分页不应连带改变章节编号、同章分页识别或段落还原算法。
 
 公开的 `LinovelibPlugin` 注入构造、`LinovelibWebDataSource(Context)` 构造和官方快照格式保持兼容。包名、源 ID、书籍与卷 ID、`linovelib-v3:` 章节编号及 `linovelib/chapter-images` 目录保持既有规则；这些标识关联插件发现和已有用户数据，内部重构不能顺带改名。
 

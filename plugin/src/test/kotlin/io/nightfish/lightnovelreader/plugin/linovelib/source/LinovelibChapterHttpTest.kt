@@ -141,6 +141,24 @@ class LinovelibChapterHttpTest {
     }
 
     @Test
+    fun `a site load failure inside the chapter must not replace a complete saved copy`() = runBlocking {
+        val truncated = javaClass.getResource("/html/chapter-342690_3-load-failure.html")!!.readText()
+        LinovelibHttpTestSite { exchange ->
+            if (exchange.requestURI.path.endsWith("101.html")) {
+                exchange.respond(200, page("First page", "101_2.html") + "<footer>（內容加載失敗！請刷新或更換瀏覽器）</footer>")
+            } else {
+                exchange.respond(200, truncated)
+            }
+        }.use { site ->
+            val client = site.client()
+            val result = runCatching { loadChapter(site, client) }
+            assertTrue("Returned ${result.getOrNull()?.blocks?.size} blocks", result.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(2, site.requests.size)
+            assertFalse(client.isOffLineFlow.value)
+        }
+    }
+
+    @Test
     fun `recognized empty and image only pages remain valid chapter content`() = runBlocking {
         LinovelibHttpTestSite { exchange ->
             if (exchange.requestURI.path.endsWith("101.html")) {
