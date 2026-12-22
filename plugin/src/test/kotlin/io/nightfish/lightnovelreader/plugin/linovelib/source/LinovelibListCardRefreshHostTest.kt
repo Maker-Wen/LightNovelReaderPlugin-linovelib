@@ -8,10 +8,40 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 
 class LinovelibListCardRefreshHostTest {
+    @Test
+    fun failedDetailAfterRestartDoesNotReplaceSavedBookWithListSummary() = runBlocking {
+        val saved = LinovelibHtmlParser().parseBookInformation("1", detail("2026-10-20", "72.1万"))
+        var local: BookInformation = saved.toMutableBookInformation()
+        var reads = 0
+        fun newSource() = testWebDataSource(LinovelibMetadataStore { local.also { reads++ } }, htmlLoader = {
+            throw java.io.IOException("No connection")
+        }) { url -> LinovelibHtmlResponse(url, row("1", "List title")) }
+        suspend fun search(source: LinovelibWebDataSource) = with(source.searchProvider) {
+            search(searchTypes.single(), "Book").toList().cards().single()
+        }
+
+        val source = newSource()
+        val card = search(source)
+        assertEquals(721_000, card.wordCount.count)
+        // API 3 的详情页会将非空结果整条写回本地。
+        val remote = source.getBookInformation(card.id)
+        if (!remote.isEmpty()) local = remote.copy()
+
+        val reopened = search(newSource())
+        assertEquals(721_000, reopened.wordCount.count)
+        assertEquals("2026-10-20T00:00", reopened.lastUpdated.toString())
+        assertEquals("Full synopsis", local.description)
+        assertEquals("Full author", local.author)
+        // 非空结果还会进入宿主的详情缓存，阻止网络恢复后再次获取。
+        assertTrue(remote.isEmpty())
+        assertEquals(2, reads)
+    }
+
     @Test
     fun freshSearchFillsOnlyMissingFieldsFromSavedDetails() = runBlocking {
         val saved = ParsedExploreBook("1", "Old title", "Old author", "", wordCount = 721_000)

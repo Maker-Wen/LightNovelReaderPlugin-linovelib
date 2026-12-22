@@ -11,6 +11,27 @@ import org.junit.Test
 
 class LinovelibBookDetailsHostTest {
     @Test
+    fun unreadableSavedDetailsCannotBeOverwrittenByASummary() = runBlocking {
+        val cancelled = CancellationException("stop")
+        var reads = 0
+        val metadata = LinovelibMetadataStore {
+            when (++reads) {
+                1 -> error("Local storage unavailable")
+                2 -> throw cancelled
+                else -> null
+            }
+        }
+        metadata.rememberBooks(listOf(ParsedExploreBook("1", "Summary", "Writer", "")))
+        val source = testWebDataSource(metadata, htmlLoader = { "<html>Unavailable</html>" })
+
+        assertTrue(source.getBookInformation("1").isEmpty())
+        assertSame(cancelled, runCatching { source.getBookInformation("1") }.exceptionOrNull())
+        assertEquals("Summary", source.getBookInformation("1").title)
+        assertTrue(source.getBookInformation("2").isEmpty())
+        assertEquals(3, reads)
+    }
+
+    @Test
     fun ordinaryDetailsKeepLiveFirstAndBothFallbackLevels() = runBlocking {
         val metadata = LinovelibMetadataStore()
         metadata.rememberBooks(listOf(ParsedExploreBook("1", "Summary", "Writer", "")))

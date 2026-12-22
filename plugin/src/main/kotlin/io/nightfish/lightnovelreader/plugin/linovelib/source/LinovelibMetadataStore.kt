@@ -8,7 +8,7 @@ import java.util.WeakHashMap
 
 private val unknownUpdated = LinovelibDates.unknownLocalDate.atStartOfDay()
 
-/** 单个书源实例的临时数据，宿主已保存的详情只用于补全列表。 */
+/** 单个书源实例的临时数据，本地查询结果用于补全列表和保护已有详情。 */
 internal class LinovelibMetadataStore(
     private val readLocalBook: (suspend (String) -> BookInformation?)? = null
 ) {
@@ -99,7 +99,7 @@ internal class LinovelibMetadataStore(
             if (id in savedFields) return savedFields[id]
         }
         val saved = try {
-            read(id)?.let { CardFields(it.lastUpdated, it.wordCount) }
+            read(id)?.takeUnless(BookInformation::isEmpty)?.let { CardFields(it.lastUpdated, it.wordCount) }
         } catch (failure: Exception) {
             failure.rethrowIfCancellation()
             return null
@@ -114,9 +114,19 @@ internal class LinovelibMetadataStore(
     @Synchronized
     fun bookInformation(id: String): ParsedBookInformation? = books[id]
 
+    suspend fun fallbackForHost(id: String): BookInformation? {
+        // 首页预览只记录摘要，可能还没有像搜索卡片那样查过本地。
+        if (synchronized(this) { id in summaries }) loadSavedFields(id)
+        return fallbackBookInformation(id)?.toMutableBookInformation()
+    }
+
     @Synchronized
-    fun fallbackBookInformation(id: String): ParsedBookInformation? =
-        books[id] ?: summaries[id]?.toParsedBookInformation()
+    fun fallbackBookInformation(id: String): ParsedBookInformation? {
+        books[id]?.let { return it }
+        // API 3 会缓存并写回非空结果。已有本地资料或读取失败时，让宿主保留原记录。
+        val allowSummary = readLocalBook == null || (id in savedFields && savedFields[id] == null)
+        return if (allowSummary) summaries[id]?.toParsedBookInformation() else null
+    }
 
     @Synchronized
     fun relatedTarget(displayTag: String): String? = relatedTargets[displayTag]

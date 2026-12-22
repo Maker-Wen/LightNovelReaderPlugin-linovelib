@@ -114,7 +114,9 @@ class LinovelibWebDataSource internal constructor(
         }.onFailure { error ->
             error.rethrowIfCancellation()
             diagnostics.error("BOOK_ERROR", error, mapOf("bookId" to id))
-        }.getOrNull()?.takeUnless(BookInformation::isEmpty) ?: fallbackBookInformation(id)
+        }.getOrNull()?.takeUnless(BookInformation::isEmpty)
+            ?: metadata.fallbackForHost(id)
+            ?: BookInformation.empty(id)
     }
 
     override suspend fun getBookVolumes(id: String): BookVolumes = withContext(Dispatchers.IO) {
@@ -177,9 +179,6 @@ class LinovelibWebDataSource internal constructor(
         LinovelibRelatedNavigation.navigate(checkNotNull(navController), pageId)
         diagnostics.info("RELATED_NAV_DONE", mapOf("mode" to "route", "pageId" to pageId))
     }
-
-    private fun fallbackBookInformation(id: String): BookInformation =
-        metadata.fallbackBookInformation(id)?.toMutableBookInformation() ?: BookInformation.empty(id)
 
     private suspend fun ParsedChapterContent.toChapterContent(): ChapterContent {
         val localizedBlocks = imageStore.localize(LinovelibContentFormatter.format(blocks))
