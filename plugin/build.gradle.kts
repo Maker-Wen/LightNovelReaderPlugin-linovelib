@@ -29,8 +29,8 @@ android {
         applicationId = "io.nightfish.lightnovelreader.plugin.linovelib"
         minSdk = 24
         targetSdk = 36
-        versionCode = 37
-        versionName = "2.2.1"
+        versionCode = 38
+        versionName = "2.2.2"
     }
 
     buildFeatures {
