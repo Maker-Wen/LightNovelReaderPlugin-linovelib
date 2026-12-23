@@ -42,8 +42,7 @@ internal class LinovelibSearchSession(
     private var verified: Verification? = null
 
     suspend fun load(url: String): LinovelibHtmlResponse = searches.execute {
-        verified = verified?.takeIf { it.expiresAt > nowMillis() }
-        val session = PageCookies(verified)
+        val session = PageCookies()
         var response = fetch(trusted(URI(url)), session)
         var submitted = false
         while (true) {
@@ -85,7 +84,7 @@ internal class LinovelibSearchSession(
         var imageUrl = original
         while (true) {
             val image = session.send(imageUrl, page.toString(), image = true).raw
-            require(image.statusCode() == 200 && image.contentType()?.startsWith("image/") == true)
+            require(image.statusCode() == 200 && image.contentType()?.startsWith("image/", ignoreCase = true) == true)
             when (val answer = prompt.ask(image.bodyAsBytes(), retry)) {
                 SearchAnswer.Cancel -> throw SearchVerificationCancelled()
                 SearchAnswer.Refresh -> {
@@ -123,11 +122,33 @@ internal class LinovelibSearchSession(
         return uri
     }
 
-    private inner class PageCookies(var verification: Verification?) {
+    private fun parseVerification(header: String): Verification? {
+        val cookie = HttpCookie.parse(header).first()
+        if (cookie.value.isNullOrBlank()) return null
+        val age = cookie.maxAge
+        val now = nowMillis()
+        val expiresAt = when {
+            // Android 上过期的 Expires 也可能是负数，只有未指定期限才是会话 Cookie。
+            age == -1L && !EXPLICIT_EXPIRY.containsMatchIn(header) -> Long.MAX_VALUE
+            age <= 0 -> return null
+            age > (Long.MAX_VALUE - now) / 1_000 -> Long.MAX_VALUE
+            else -> now + age * 1_000
+        }
+        return Verification(cookie.value, expiresAt)
+    }
+
+    private inner class PageCookies {
         private val temporary = mutableMapOf<String, String>()
+        var verification: Verification? = null
+            private set
 
         private fun cookies(): Map<String, String> {
-            val active = (verified ?: verification)?.takeIf { it.expiresAt > nowMillis() } ?: return temporary
+            val active = verified ?: verification ?: return temporary
+            if (active.expiresAt <= nowMillis()) {
+                verified = null
+                verification = null
+                return temporary
+            }
             return temporary + (COOKIE to active.value)
         }
 
@@ -138,14 +159,9 @@ internal class LinovelibSearchSession(
             temporary.putAll(response.raw.cookies().filterKeys { it != COOKIE })
             for (header in response.raw.headers("Set-Cookie")) {
                 if (header.substringBefore('=').trim() != COOKIE) continue
-                val cookie = HttpCookie.parse(header).first()
-                val seconds = if (cookie.maxAge < 0) MAX_SECONDS else minOf(cookie.maxAge, MAX_SECONDS)
-                val expiresAt = nowMillis() + seconds * 1000
-                verification = if (seconds == 0L || cookie.value.isNullOrBlank()) null else Verification(cookie.value, expiresAt)
-                // 普通换词、翻页不能续期，服务器撤销立即生效。重验时才使用新题自己的期限。
-                verified?.let { old ->
-                    verified = verification?.let { Verification(it.value, minOf(old.expiresAt, it.expiresAt)) }
-                }
+                verification = parseVerification(header)
+                // 已通过验证时跟随原站更新或撤销，新验证仍需等提交成功。
+                if (verified != null) verified = verification
             }
             return response
         }
@@ -153,6 +169,6 @@ internal class LinovelibSearchSession(
 
     private companion object {
         const val COOKIE = "jieqiSearchVerified_article"
-        const val MAX_SECONDS = 30 * 60L
+        val EXPLICIT_EXPIRY = Regex("""(?i);\s*(?:max-age|expires)\s*=""")
     }
 }

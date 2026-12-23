@@ -21,7 +21,7 @@ class LinovelibSearchVerificationTest {
             when {
                 exchange.requestURI.path == "/checkcode.php" -> {
                     exchange.responseHeaders.add("Set-Cookie", "imageSession=one; Path=/; HttpOnly")
-                    exchange.respond(200, "image-one", "image/png")
+                    exchange.respond(200, "image-one", "Image/PNG")
                 }
                 exchange.requestMethod == "POST" -> {
                     submissions += exchange.postFields()
@@ -57,20 +57,22 @@ class LinovelibSearchVerificationTest {
     }
 
     @Test
-    fun successfulRedirectSharesOnlyTheVerifiedCookieUntilTheOriginalDeadline() = runBlocking {
+    fun redirectSharesOnlyTheVerifiedCookieAndOnlyTheServerCanRenewIt() = runBlocking {
         var now = 10_000L
         var prompts = 0
         LinovelibHttpTestSite { exchange ->
             when {
                 exchange.requestURI.path == "/checkcode.php" -> exchange.respond(200, "picture", "image/png")
                 exchange.requestMethod == "POST" -> {
-                    exchange.responseHeaders.add("Set-Cookie", "$COOKIE=verified; Max-Age=1800; Path=/; HttpOnly")
+                    exchange.responseHeaders.add("Set-Cookie", "$COOKIE=verified; Max-Age=10; Path=/; HttpOnly")
                     exchange.responseHeaders.add("Set-Cookie", "temporary=one; Path=/")
                     exchange.responseHeaders.add("Location", "/search/Book_1.html")
                     exchange.respond(303)
                 }
                 exchange.requestHeaders.getFirst("Cookie").orEmpty().contains("$COOKIE=verified") -> {
-                    exchange.responseHeaders.add("Set-Cookie", "$COOKIE=verified; Max-Age=1800; Path=/")
+                    if (exchange.requestURI.path == "/search/Book_2.html") {
+                        exchange.responseHeaders.add("Set-Cookie", "$COOKIE=verified; Max-Age=60; Path=/")
+                    }
                     exchange.respond(200, searchPage(listOf("42")))
                 }
                 else -> exchange.challenge()
@@ -83,9 +85,10 @@ class LinovelibSearchVerificationTest {
             val result = client.loadSearchPage(LinovelibUrls.search(site.host, "Book"))
             assertEquals("${site.host}/search/Book_1.html", result.finalUrl)
             assertEquals(searchPage(listOf("42")), result.html)
+            now += 5_000
             client.loadSearchPage("${site.host}/search/Book_2.html")
             assertEquals(mapOf(COOKIE to "verified"), site.requests.last().cookies)
-            now += 1_799_999
+            now += 59_999
             client.loadSearchPage(LinovelibUrls.search(site.host, "Other"))
             assertEquals(1, prompts)
             assertEquals(mapOf(COOKIE to "verified"), site.requests.last().cookies)
@@ -133,12 +136,22 @@ class LinovelibSearchVerificationTest {
 
     @Test
     fun earlyRecheckKeepsTheNewCookieWhenTheOldOneExpiresDuringInput() = runBlocking {
+        assertRecheckCookies(at = 1_790_000, replacement = "new")
+    }
+
+    @Test
+    fun earlyRecheckWithoutAReplacementDropsTheRejectedCookie() = runBlocking {
+        assertRecheckCookies(at = 60_000, replacement = null)
+    }
+
+    private suspend fun assertRecheckCookies(at: Long, replacement: String?) {
         var now = 0L
         LinovelibHttpTestSite { exchange ->
             when {
                 exchange.requestURI.path == "/checkcode.php" -> exchange.respond(200, "image", "image/png")
                 exchange.requestMethod == "POST" || exchange.requestURI.query == "searchkey=Next" ->
                     exchange.respond(200, searchPage(listOf("7")))
+                exchange.requestURI.query == "searchkey=Recheck" -> exchange.challenge(cookie = replacement)
                 else -> exchange.challenge()
             }
         }.use { site ->
@@ -147,11 +160,12 @@ class LinovelibSearchVerificationTest {
                 SearchAnswer.Submit("A111")
             }, nowMillis = { now })
             client.loadSearchPage(LinovelibUrls.search(site.host, "First"))
-            now = 1_790_000
+            now = at
+            val before = site.requests.size
             client.loadSearchPage(LinovelibUrls.search(site.host, "Recheck"))
-            assertEquals("pending", site.requests.last().cookies[COOKIE])
             client.loadSearchPage(LinovelibUrls.search(site.host, "Next"))
-            assertEquals("pending", site.requests.last().cookies[COOKIE])
+            val cookies = site.requests.drop(before).map { it.cookies[COOKIE] }
+            assertEquals(listOf("pending", replacement, replacement, replacement), cookies)
         }
     }
 
@@ -267,15 +281,25 @@ class LinovelibSearchVerificationTest {
     }
 
     @Test
-    fun serverCookieLifetimeAndDeletionTakePriorityOverThirtyMinutes() = runBlocking {
-        for (lifetime in listOf(0L, 9L, 3600L)) {
+    fun verificationFollowsTheServerCookieLifetimeAndDeletion() = runBlocking {
+        val lifetimes = mapOf(
+            "Max-Age=-100" to 0L,
+            "Max-Age=-1" to 0L,
+            "Max-Age=0" to 0L,
+            "Expires=Wed, 01 Jan 2020 00:00:00 GMT" to 0L,
+            "Max-Age=9" to 9_000L,
+            "Max-Age=3600" to 3_600_000L,
+            "HttpOnly" to null,
+            "Max-Age=${Long.MAX_VALUE}" to null
+        )
+        for ((attribute, lifetimeMillis) in lifetimes) {
             var now = 100_000L
             var asked = 0
             LinovelibHttpTestSite { exchange ->
                 when {
                     exchange.requestURI.path == "/checkcode.php" -> exchange.respond(200, "image", "image/png")
                     exchange.requestMethod == "POST" -> {
-                        exchange.responseHeaders.add("Set-Cookie", "$COOKIE=valid; Max-Age=$lifetime; Path=/")
+                        exchange.responseHeaders.add("Set-Cookie", "$COOKIE=valid; $attribute; Path=/")
                         exchange.respond(200, searchPage(listOf("7")))
                     }
                     exchange.requestHeaders.getFirst("Cookie") == "$COOKIE=valid" ->
@@ -288,16 +312,23 @@ class LinovelibSearchVerificationTest {
                     SearchAnswer.Submit("a234")
                 }, nowMillis = { now })
                 client.loadSearchPage(LinovelibUrls.search(site.host, "Verify"))
-                now += minOf(lifetime, 1800L) * 1000
+                if (lifetimeMillis != 0L) {
+                    now += lifetimeMillis?.minus(1) ?: 86_400_000L
+                    client.loadSearchPage(LinovelibUrls.search(site.host, "Before"))
+                    assertEquals(attribute, "valid", site.requests.last().cookies[COOKIE])
+                    if (lifetimeMillis == null) return@use
+                    now++
+                }
+                val before = site.requests.size
                 client.loadSearchPage(LinovelibUrls.search(site.host, "Again"))
-                assertEquals("Max-Age=$lifetime", 2, asked)
-                assertTrue(site.requests[3].cookies.isEmpty())
+                assertEquals(attribute, 2, asked)
+                assertTrue(attribute, site.requests[before].cookies.isEmpty())
             }
         }
     }
 
     @Test
-    fun aRetryAfterExpiryOmitsTheOldCookie() = runBlocking {
+    fun aRetryAfterExpiryCannotCarryOrRenewVerification() = runBlocking {
         val now = AtomicLong(0)
         var retries = 0
         LinovelibHttpTestSite { exchange ->
@@ -308,7 +339,10 @@ class LinovelibSearchVerificationTest {
                     now.set(1_800_000)
                     exchange.respond(503)
                 }
-                exchange.requestURI.query == "searchkey=Later" -> exchange.respond(200, searchPage(listOf("8")))
+                exchange.requestURI.query == "searchkey=Later" -> {
+                    exchange.responseHeaders.add("Set-Cookie", "$COOKIE=unverified; Max-Age=60; Path=/")
+                    exchange.respond(200, searchPage(listOf("8")))
+                }
                 else -> exchange.challenge()
             }
         }.use { site ->
@@ -318,6 +352,9 @@ class LinovelibSearchVerificationTest {
             client.loadSearchPage(LinovelibUrls.search(site.host, "Later"))
             assertEquals(mapOf(COOKIE to "pending"), site.requests[3].cookies)
             assertTrue(site.requests.last().cookies.isEmpty())
+            val next = site.requests.size
+            client.loadSearchPage(LinovelibUrls.search(site.host, "Next"))
+            assertTrue(site.requests[next].cookies.isEmpty())
         }
     }
 
@@ -359,9 +396,10 @@ class LinovelibSearchVerificationTest {
     }
 
     private fun HttpExchange.challenge(
-        id: String = "first", action: String = "", picture: String = "/checkcode.php?challenge=$id"
+        id: String = "first", action: String = "", picture: String = "/checkcode.php?challenge=$id",
+        cookie: String? = "pending"
     ) {
-        responseHeaders.add("Set-Cookie", "$COOKIE=pending; Max-Age=1800; Path=/; HttpOnly")
+        if (cookie != null) responseHeaders.add("Set-Cookie", "$COOKIE=$cookie; Max-Age=1800; Path=/; HttpOnly")
         respond(200, """
             <main><h1>搜索验证</h1><form method="post" action="$action">
               <input type="hidden" name="searchkey" value="川原 礫&amp;+">

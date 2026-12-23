@@ -131,7 +131,7 @@ internal class LinovelibSearchDialog(private val context: Context) :
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(12), dp(24), 0)
             addView(TextView(ui).apply {
-                text = if (retry) "验证未通过，请按新图重新输入。" else "原站验证通过后，30 分钟内搜索免验证。"
+                text = if (retry) "验证未通过，请按新图重新输入。" else "验证通过后自动继续搜索，免验证时长由原站决定。"
             })
             addView(ImageView(ui).apply {
                 setImageBitmap(bitmap)
