@@ -211,7 +211,7 @@ internal class LinovelibHtmlParser(
                         .zip(module.select(".module-slide.rank > .module-slide-ol"))
                     wenkuTabs.isNotEmpty() -> wenkuTabs.flatMap { tabs ->
                         tabs.select(".btn-tab")
-                            .zip(tabs.nextElementSibling()!!.select(".module-slide-ol"))
+                            .zip(tabs.nextElementSibling()?.select(".module-slide-ol").orEmpty())
                     }
                     else -> listOf(module.selectFirst(".module-title") to module)
                 }

@@ -9,6 +9,7 @@ import io.nightfish.lightnovelreader.api.web.explore.ExploreTapPageDataSource
 import io.nightfish.lightnovelreader.api.web.search.SearchResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.io.IOException
 
 internal class LinovelibExplorePageProvider(
     private val htmlLoader: suspend (String) -> String,
@@ -154,6 +155,12 @@ private class LinovelibRowsExploreTapPage(
     override fun getRowsFlow(): Flow<List<ExploreBooksRow>> = flow {
         // API 3 hosts retain the previous tab's rows until this flow emits.
         emit(emptyList())
-        emit(rowsLoader())
+        val rows = try {
+            rowsLoader()
+        } catch (_: IOException) {
+            // API 3 宿主把空列表视为加载中，失败时用一行标题提示重试。
+            listOf(ExploreBooksRow("加载失败，请下拉刷新", emptyList()))
+        }
+        emit(rows)
     }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -169,6 +170,24 @@ class LinovelibExplorePageProviderHostTest {
             assertEquals(2, idsByTitle.values.flatten().distinct().size)
             assertEquals(3, provider.exploreExpandedPageDataSourceMap.size)
         }
+    }
+
+    @Test
+    fun tabNetworkErrorsShowARetryHintAndDoNotBlockRefresh() = runBlocking {
+        var offline = true
+        val tabs = provider { url ->
+            if (offline) throw LinovelibHttpStatusException(503, url)
+            javaClass.getResource("/html/home-modules-20261027.html")!!.readText()
+        }.exploreTapPageDataSourceMap.values
+        for (tab in tabs) {
+            val hint = tab.getRowsFlow().last().single()
+            assertEquals("加载失败，请下拉刷新", hint.title)
+            assertTrue(hint.bookList.isEmpty())
+            assertFalse(hint.expandable)
+        }
+        offline = false
+        val rows = tabs.single { it.title == "推荐" }.getRowsFlow().last()
+        assertEquals(listOf(10, 6, 6), rows.map { it.bookList.size })
     }
 
     @Test

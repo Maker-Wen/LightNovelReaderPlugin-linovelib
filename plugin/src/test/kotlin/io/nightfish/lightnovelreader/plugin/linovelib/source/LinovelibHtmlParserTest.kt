@@ -112,6 +112,7 @@ class LinovelibHtmlParserTest {
         """
         val exploreRows = parser.parseExploreRows(
             module(" ", exploreBook(1)) + module("Empty", invalidBooks) +
+                module("Missing panel", """<div class="module-tab sort3"><span class="btn-tab">文库</span></div>""") +
                 (1..9).joinToString("") { module("Row $it", books(it), it) }
         )
         val rankingRows = parser.parseRankingRows(
