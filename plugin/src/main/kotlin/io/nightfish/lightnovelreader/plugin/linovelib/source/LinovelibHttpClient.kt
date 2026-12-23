@@ -122,7 +122,12 @@ internal class LinovelibHttpClient(
         search: SearchRequest? = null,
         availabilityCheck: Boolean = false
     ): LinovelibHttpResponse {
-        val logUrl = if (search == null) url else url.substringBefore('?')
+        // 翻页链接的路径也可能含有搜索词。
+        val logUrl = when {
+            search == null -> url
+            search.image -> "captcha"
+            else -> "search"
+        }
         val startedAt = System.nanoTime()
         try {
             var attempt = 0

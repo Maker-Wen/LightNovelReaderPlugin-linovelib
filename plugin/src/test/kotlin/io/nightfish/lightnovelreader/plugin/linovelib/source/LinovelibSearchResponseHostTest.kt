@@ -61,6 +61,25 @@ class LinovelibSearchResponseHostTest {
     }
 
     @Test
+    fun searchLogsKeepProgressWithoutQueriesOrPageUrls() = runBlocking {
+        val events = mutableListOf<String>()
+        val diagnostics = LinovelibDiagnostics { _, _, message, _ -> events += message }
+        val provider = testWebDataSource(diagnostics = diagnostics) { url ->
+            val next = if (url.endsWith("PrivateLoop")) "#results" else null
+            LinovelibHtmlResponse(url, searchPage(listOf("1"), next))
+        }.searchProvider
+        val type = provider.searchTypes.single()
+        repeat(2) { provider.search(type, "PrivateTitle").toList() }
+        provider.searchRelated("PrivateLoop").toList()
+        provider.search(type, "842163").toList()
+
+        assertTrue(events.none { "Private" in it || "842163" in it || LinovelibUrls.HOST in it })
+        assertTrue(events.any { "page=1" in it && "books=1" in it })
+        assertTrue(events.any { "mode=cache" in it && "results=1" in it })
+        assertTrue(events.any { "SEARCH_PAGINATION_LOOP" in it })
+    }
+
+    @Test
     fun failedVerificationDoesNotWritePrivateFormDataToTheLog() = runBlocking {
         val messages = mutableListOf<String>()
         val diagnostics = LinovelibDiagnostics { _, _, text, error ->

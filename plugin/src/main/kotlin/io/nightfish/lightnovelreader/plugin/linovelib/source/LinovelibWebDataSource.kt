@@ -175,7 +175,7 @@ class LinovelibWebDataSource internal constructor(
             return
         }
         val pageId = linovelibExplorePageProvider.registerRelatedPage(tag)
-        diagnostics.info("RELATED_NAV_START", mapOf("tag" to tag, "pageId" to pageId))
+        diagnostics.info("RELATED_NAV_START", mapOf("pageId" to pageId))
         LinovelibRelatedNavigation.navigate(checkNotNull(navController), pageId)
         diagnostics.info("RELATED_NAV_DONE", mapOf("mode" to "route", "pageId" to pageId))
     }

@@ -30,7 +30,8 @@ class LinovelibHttpClientRequestTest {
             }
             exchange.respond(200, html)
         }.use { site ->
-            val load = site.client()::loadSearchPage
+            val events = mutableListOf<String>()
+            val load = site.client(LinovelibDiagnostics { _, _, message, _ -> events += message })::loadSearchPage
             val parser = LinovelibHtmlParser(site.host)
             var nextPage: String? = LinovelibUrls.search(site.host, "Book")
             val ids = buildList {
@@ -45,6 +46,8 @@ class LinovelibHttpClientRequestTest {
             assertNull(nextPage)
             assertEquals(listOf("/search.html", "/search/Book_2.html", "/search/Book_3.html"), site.requests.map { it.path })
             assertEquals("searchkey=Book", site.requests.first().query)
+            assertEquals(3, events.count { it.startsWith("HTTP_OK") })
+            assertTrue(events.none { "Book" in it || site.host in it })
         }
     }
 

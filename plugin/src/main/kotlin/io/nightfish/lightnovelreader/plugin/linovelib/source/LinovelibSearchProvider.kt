@@ -41,13 +41,10 @@ internal class LinovelibSearchProvider(
     private suspend fun FlowCollector<SearchResult>.emitResults(searchType: SearchType, query: String) {
         val allowDirectNavigation = searchType.type != relatedType.type
         val bookId = if (allowDirectNavigation) parser.bookIdFromKeyword(query) else null
-        diagnostics.info(
-            "SEARCH_START",
-            linkedMapOf("type" to searchType.type, "keyword" to query, "directBookId" to bookId)
-        )
+        diagnostics.info("SEARCH_START", mapOf("type" to searchType.type))
         if (bookId != null) {
             emit(SearchResult.SingleBook(bookId))
-            diagnostics.info("SEARCH_DONE", mapOf("mode" to "direct", "results" to 1, "bookId" to bookId))
+            logResults("direct", 1)
             return
         }
         if (query.isEmpty()) return emit(SearchResult.Empty())
@@ -57,14 +54,14 @@ internal class LinovelibSearchProvider(
         if (cachedBooks != null) {
             emitBooks(cachedBooks)
             if (cachedBooks.isEmpty()) emit(SearchResult.Empty())
-            diagnostics.info("SEARCH_DONE", mapOf("mode" to "cache", "keyword" to query, "results" to cachedBooks.size))
+            logResults("cache", cachedBooks.size)
             return
         }
-        emitPages(query, searchUrl, allowDirectNavigation)
+        emitPages(searchUrl, allowDirectNavigation)
     }
 
     private suspend fun FlowCollector<SearchResult>.emitPages(
-        query: String, searchUrl: String, allowDirectNavigation: Boolean
+        searchUrl: String, allowDirectNavigation: Boolean
     ) {
         val books = mutableListOf<ParsedExploreBook>()
         val visitedPageUrls = mutableSetOf<String>()
@@ -72,12 +69,12 @@ internal class LinovelibSearchProvider(
         var declaredLastPage = 1
         var pageUrl: String? = searchUrl
         var pageError: String? = null
-        var repeatedPageUrl: String? = null
+        var repeatedPage = false
         while (pageUrl != null) {
             val url = pageUrl
             val requestedPage = pageIdentity(url)
             if (!visitedPageUrls.add(requestedPage)) {
-                repeatedPageUrl = url
+                repeatedPage = true
                 break
             }
             val searchResponse = try {
@@ -95,7 +92,7 @@ internal class LinovelibSearchProvider(
 
             val finalPage = pageIdentity(searchResponse.finalUrl)
             if (finalPage != requestedPage && !visitedPageUrls.add(finalPage)) {
-                repeatedPageUrl = searchResponse.finalUrl
+                repeatedPage = true
                 break
             }
 
@@ -109,18 +106,15 @@ internal class LinovelibSearchProvider(
                 pageError = "无法识别 Linovelib 搜索结果，请稍后重试"
                 break
             }
-            diagnostics.info(
-                "SEARCH_SOURCE",
-                mapOf("source" to "site-search", "keyword" to query, "url" to url, "books" to page.books.size)
-            )
+            diagnostics.info("SEARCH_SOURCE", mapOf("page" to pagesLoaded + 1, "books" to page.books.size))
             emitBooks(page.books)
             books += page.books
             pagesLoaded++
             declaredLastPage = maxOf(declaredLastPage, page.lastPage)
             pageUrl = page.nextPageUrl
         }
-        if (repeatedPageUrl != null) {
-            diagnostics.info("SEARCH_PAGINATION_LOOP", mapOf("url" to repeatedPageUrl, "pages" to pagesLoaded))
+        if (repeatedPage) {
+            diagnostics.info("SEARCH_PAGINATION_LOOP", mapOf("pages" to pagesLoaded))
             pageError = "Linovelib 搜索分页出现循环，请稍后重试"
         }
         if (pageError != null) {
@@ -132,10 +126,7 @@ internal class LinovelibSearchProvider(
             if (pagesLoaded >= declaredLastPage) cache.remember(searchUrl, books.toList())
             if (books.isEmpty()) emit(SearchResult.Empty())
         }
-        diagnostics.info(
-            "SEARCH_DONE",
-            linkedMapOf("mode" to "text", "keyword" to query, "results" to books.size)
-        )
+        logResults("text", books.size)
     }
 
     private suspend fun FlowCollector<SearchResult>.emitRedirect(
@@ -146,15 +137,18 @@ internal class LinovelibSearchProvider(
             details.acceptHtml(bookId, response.html, fromSearchRedirect = canonical)?.toMutableBookInformation()
         }.onFailure {
             it.rethrowIfCancellation()
-            diagnostics.error("SEARCH_REDIRECT_ERROR", it, mapOf("bookId" to bookId))
+            diagnostics.searchError("SEARCH_REDIRECT_ERROR", it, emptyMap())
         }.getOrNull()
         when {
             book != null -> emit(SearchResult.MultipleBook(book))
             allowDirectNavigation -> emit(SearchResult.SingleBook(bookId))
             else -> emit(SearchResult.Error("无法识别 Linovelib 搜索结果，请稍后重试"))
         }
-        diagnostics.info("SEARCH_DONE", mapOf("mode" to "redirect", "results" to 1, "bookId" to bookId))
+        logResults("redirect", 1)
     }
+
+    private fun logResults(mode: String, count: Int) =
+        diagnostics.info("SEARCH_DONE", mapOf("mode" to mode, "results" to count))
 
     private fun pageIdentity(url: String): String = url.substringBefore('#')
 
