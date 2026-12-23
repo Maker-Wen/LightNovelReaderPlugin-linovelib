@@ -25,11 +25,13 @@ internal object LinovelibHostDataSource {
             }
             method.name == "equals" && method.declaringClass == Any::class.java -> proxy === arguments!![0]
             method.name == "hashCode" && method.declaringClass == Any::class.java -> System.identityHashCode(proxy)
-            else -> try {
-                method.invoke(source, *(arguments ?: emptyArray()))
-            } catch (failure: InvocationTargetException) {
-                throw failure.targetException
-            }
+            else -> invokeHostMethod { method.invoke(source, *(arguments ?: emptyArray())) }
         }
     } as WebBookDataSource
+}
+
+internal inline fun <T> invokeHostMethod(call: () -> T): T = try {
+    call()
+} catch (failure: InvocationTargetException) {
+    throw failure.targetException
 }

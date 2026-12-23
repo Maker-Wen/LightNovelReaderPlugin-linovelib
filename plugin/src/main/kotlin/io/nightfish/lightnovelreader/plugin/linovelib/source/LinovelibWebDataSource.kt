@@ -171,7 +171,7 @@ class LinovelibWebDataSource internal constructor(
         if (tag.isBlank()) return
         val current = currentSource
         if (current != null && metadata.relatedTarget(tag.trim()) == null) {
-            LinovelibHostDataSource.tagClickMethod.invoke(current, tag, navController)
+            invokeHostMethod { LinovelibHostDataSource.tagClickMethod.invoke(current, tag, navController) }
             return
         }
         val pageId = linovelibExplorePageProvider.registerRelatedPage(tag)

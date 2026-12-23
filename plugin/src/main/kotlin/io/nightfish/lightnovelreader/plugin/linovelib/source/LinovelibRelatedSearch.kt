@@ -127,11 +127,7 @@ internal object LinovelibRelatedNavigation {
 
     fun navigate(controller: Any, pageId: String) {
         val route = createExpandedRoute(checkNotNull(controller.javaClass.classLoader), pageId)
-        try {
-            navigateMethod.invoke(null, controller, route)
-        } catch (failure: java.lang.reflect.InvocationTargetException) {
-            throw failure.targetException
-        }
+        invokeHostMethod { navigateMethod.invoke(null, controller, route) }
     }
 
     fun createExpandedRoute(classLoader: ClassLoader, pageId: String): Any {

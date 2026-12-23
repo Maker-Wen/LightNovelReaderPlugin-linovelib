@@ -59,6 +59,17 @@ class LinovelibHostDataSourceHostTest {
     }
 
     @Test
+    fun forwardedTagClickPreservesTheOriginalFailure() {
+        val original = source()
+        val failure = IllegalArgumentException("Invalid route")
+        val active = LinovelibHostDataSource.wrap(source()) { _, _ -> throw failure }
+        original.reenabledSource = { active }
+        val retained = LinovelibHostDataSource.wrap(original, original::openRelatedPage)
+        val thrown = runCatching { LinovelibHostDataSource.tagClickMethod.invoke(retained, "科幻", null) }
+        assertSame(failure, thrown.exceptionOrNull()?.cause)
+    }
+
+    @Test
     fun actualHostCallbackDispatchesAuthorAndTagToPlugin() {
         val received = mutableListOf<String>()
         val wrapped = LinovelibHostDataSource.wrap(source()) { tag, controller ->
