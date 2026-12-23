@@ -30,7 +30,7 @@ class LinovelibVolumeCoverTest {
 
     @Test
     fun `missing and blank cover URLs do not use illustration titles or placeholders`() {
-        for (coverUrl in listOf(null, "", " \t\n")) {
+        for (coverUrl in listOf(null, "", " \t\n", "data:image/gif;base64,AA==")) {
             val document = Jsoup.parse(html)
             val images = document.select(".volume-cover img")
             if (coverUrl == null) images.removeAttr("data-src") else images.attr("data-src", coverUrl)

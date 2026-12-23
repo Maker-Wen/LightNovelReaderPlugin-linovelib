@@ -143,8 +143,8 @@ internal class LinovelibHtmlParser(
                     }
                 val coverUrl = volume.selectFirst(".volume-cover img[data-src]")
                     ?.attr("data-src")
-                    ?.takeIf(String::isNotBlank)
                     ?.let(::normalizeUrl)
+                    ?.takeIf(String::isNotEmpty)
                 ParsedVolume(title, chapters, coverUrl)
             }
         return ParsedCatalog(bookId, volumes)
@@ -350,8 +350,10 @@ internal class LinovelibHtmlParser(
     private fun parseContentBlocks(element: Element): List<ParsedContentBlock> {
         if (element.normalName() == "img") {
             val sourceAttribute = if (element.attr("data-src").isNotBlank()) "data-src" else "src"
-            val src = element.absUrl(sourceAttribute)
-            return listOf(ParsedContentBlock.Image(normalizeUrl(src)))
+            // 空属性经 absUrl 解析后会变成章节自身的地址。
+            if (element.attr(sourceAttribute).isBlank()) return emptyList()
+            val url = normalizeUrl(element.absUrl(sourceAttribute))
+            return if (url.isEmpty()) emptyList() else listOf(ParsedContentBlock.Image(url))
         }
         if (element.selectFirst("img") == null) {
             val text = cleanContentText(element.textWithNewLines())
@@ -373,8 +375,10 @@ internal class LinovelibHtmlParser(
                 is Element -> when {
                     node.normalName() == "br" -> text.append('\n')
                     node.normalName() == "img" || node.selectFirst("img") != null -> {
+                        val nested = parseContentBlocks(node)
+                        if (nested.isEmpty()) return@forEach
                         flushText()
-                        blocks += parseContentBlocks(node)
+                        blocks += nested
                     }
                     else -> text.append(node.textWithNewLines())
                 }
@@ -403,15 +407,16 @@ internal class LinovelibHtmlParser(
     fun chapterIdFromHref(href: String): String? =
         CHAPTER_ID.find(href)?.groupValues?.get(1)
 
-    private fun normalizeUrl(url: String): String {
-        if (url.isBlank()) return ""
-        val absolute = when {
+    private fun normalizeUrl(raw: String): String {
+        val url = raw.substringBefore('?').trim()
+        return when {
+            url.isEmpty() -> ""
             url.startsWith("//") -> "https:$url"
-            url.startsWith("http://") || url.startsWith("https://") -> url
+            url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> url
             url.startsWith("/") -> host + url
+            ':' in url.substringBefore('/') -> ""
             else -> "$host/$url"
         }
-        return absolute.substringBefore("?")
     }
 
     private fun Element.textWithNewLines(): String {

@@ -7,6 +7,13 @@ class LinovelibCoverUrlTest {
     private val parser = LinovelibHtmlParser()
 
     @Test
+    fun listFallsBackToTheBookCoverForPlaceholderImages() {
+        val html = """<a class="book-layout" href="/novel/1804.html"><img src="data:image/gif;base64,AA==" alt="Book"></a>"""
+        val book = requireNotNull(parser.parseListPage(html)).books.single()
+        assertEquals(LinovelibUrls.cover(LinovelibUrls.HOST, "1804"), book.coverUrl)
+    }
+
+    @Test
     fun detailAndListPagesPreserveExplicitCoverDomains() = listOf(
         "www.bilinovel.net", "www.bilinovel.com", "tw.linovelib.com", "images.example.com"
     ).forEach { host ->

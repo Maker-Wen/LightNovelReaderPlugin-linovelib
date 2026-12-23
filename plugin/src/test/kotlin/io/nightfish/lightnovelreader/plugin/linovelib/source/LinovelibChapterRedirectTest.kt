@@ -13,8 +13,10 @@ class LinovelibChapterRedirectTest {
             chapterId = "101",
             html = """
                 <div id="acontent">
+                  <img><img src=""><img src="  ">
+                  <p>第一<img src="data:image/gif;base64,AA==">段</p>
                   <img src="/files/illustration.jpg">
-                  <img data-src="images/second.jpg">
+                  <img src="data:image/gif;base64,AA==" data-src="images/second.jpg">
                   <p><img src="../third.jpg"></p>
                 </div>
             """.trimIndent(),
@@ -23,6 +25,7 @@ class LinovelibChapterRedirectTest {
 
         assertEquals(
             listOf(
+                ParsedContentBlock.Text("第一段"),
                 ParsedContentBlock.Image("https://www.bilinovel.net/files/illustration.jpg"),
                 ParsedContentBlock.Image("https://www.bilinovel.net/novel/1804/images/second.jpg"),
                 ParsedContentBlock.Image("https://www.bilinovel.net/novel/third.jpg")
