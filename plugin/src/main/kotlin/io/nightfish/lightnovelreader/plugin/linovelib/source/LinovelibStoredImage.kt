@@ -188,7 +188,9 @@ internal class LinovelibImageStore(
                     hostCooldowns.await(url.host)
                     val status = connection.responseCode
                     if (status == TOO_MANY_REQUESTS) {
-                        hostCooldowns.postpone(url.host, retryAfterMillis(connection, attempt))
+                        val retryAfter = connection.getHeaderField("Retry-After")
+                        val cooldown = LinovelibRequestPolicy.retryDelayMillis(status, retryAfter, attempt)
+                        hostCooldowns.postpone(url.host, checkNotNull(cooldown))
                     }
                     if (status in 200..299) {
                         if (connection.contentLengthLong > MAX_IMAGE_BYTES) throw ImageTooLargeException()
@@ -214,17 +216,6 @@ internal class LinovelibImageStore(
         }
 
         private fun URL.redirectKey(): String = toExternalForm().substringBefore('#')
-
-        private fun retryAfterMillis(connection: HttpURLConnection, attempt: Int): Long {
-            val value = connection.getHeaderField("Retry-After")?.trim().orEmpty()
-            if (value.isNotEmpty() && value.all { it in '0'..'9' }) {
-                val seconds = value.toLongOrNull() ?: Long.MAX_VALUE
-                return seconds.coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
-            }
-            val retryAt = connection.getHeaderFieldDate("Retry-After", -1L)
-            if (retryAt != -1L) return (retryAt - System.currentTimeMillis()).coerceAtLeast(0L)
-            return checkNotNull(LinovelibRequestPolicy.retryDelayMillis(TOO_MANY_REQUESTS, null, attempt))
-        }
 
         private fun readLimited(input: java.io.InputStream): ByteArray {
             val output = ByteArrayOutputStream()
