@@ -48,14 +48,17 @@ APK 校验通过 AGP 的当前变体产物元数据取得全部输出，不按�
 
 上传 Release 前会再次核对远端 tag 是否仍指向已构建提交。工作流只创建或更新草稿 Release，拒绝覆盖已公开版本的资产；`publish=false` 只生成工作流产物。工作流配置的本地验证不代表已经执行 CI、签名或发布。
 
-## 两层行为测试
+## 行为测试
 
 | 测试 | 入口 | 覆盖范围 |
 | --- | --- | --- |
 | JVM 测试 | `:plugin:testDebugUnitTest` | 解析、分页取消和隔离、本地 HTTP 服务、元数据淘汰、迁入规则等 |
 | Android 宿主测试 | [run-host-tests.py](../scripts/run-host-tests.py) | 实际 Android / API 3 类型下的回调分发、书籍映射、搜索与元数据组合，以及迁入正文和日期兼容 |
+| Android 控件测试 | `./gradlew :plugin:connectedUiAndroidTest` | 在连接的设备上检查验证码框和输入法的文本类型、自动填充提示和输入法学习标记 |
 
 `*HostTest` 与普通单测一起编译，但从 Gradle 的 JVM 测试执行中排除，因为它们需要真实 Android `Uri` 和宿主类型。只运行 JVM 测试不会执行这部分用例。
+
+控件测试使用包名带 `.ui` 后缀的独立 APK，无需安装阅读器或访问原站。插件仍按原流程生成 `.apk.lnrp`。
 
 ### 运行宿主测试
 
@@ -89,7 +92,7 @@ python3 scripts/run-host-tests.py --serial emulator-5556 --no-build
 - 元数据与映射：`LinovelibMetadataStoreTest`、`LinovelibBookDetailsTest`、`LinovelibBookDetailsHostTest`、`LinovelibBookMappingHostTest`、`LinovelibMetadataFlowHostTest`。
 - 迁入：`MigrationPlannerTest`、`MigrationSnapshotCodecTest`、`MigrationReceiptTest`、`MigrationMessagesTest`、`LinovelibMigrationSessionTest` 等覆盖规则、归属、凭据、用户提示与会话；`MigrationBodyHostTest` 覆盖实际宿主正文及日期。快照夹具位于 `plugin/src/test/resources/migration/`。
 
-测试源码统一位于 [plugin/src/test](../plugin/src/test)。已核对的执行结果见 [最近验收基线](#最近验收基线)，不以测试声明数量代替执行结果。
+JVM 和宿主测试位于 [plugin/src/test](../plugin/src/test)，控件测试位于 [plugin/src/androidTest](../plugin/src/androidTest)。已核对的执行结果见 [最近验收基线](#最近验收基线)。
 
 ### 设备迁入验收
 

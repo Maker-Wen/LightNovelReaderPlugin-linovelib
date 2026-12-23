@@ -49,6 +49,11 @@ android {
     }
 
     buildTypes {
+        // Android 界面测试需要标准 APK，使用独立包名避免覆盖已安装的插件。
+        create("ui") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".ui"
+        }
         release {
             isMinifyEnabled = false
             if (hasReleaseSigning) {
@@ -65,7 +70,11 @@ android {
 }
 
 androidComponents {
+    beforeVariants { variant ->
+        variant.deviceTests.values.forEach { it.enable = variant.buildType == "ui" }
+    }
     onVariants { variant ->
+        if (variant.buildType == "ui") return@onVariants
         variant.outputs.forEach { output ->
             val outputImpl = output as com.android.build.api.variant.impl.VariantOutputImpl
             outputImpl.outputFileName = outputImpl.outputFileName.get().replace(".apk", ".apk.lnrp")
@@ -204,6 +213,7 @@ dependencies {
     compileOnly(libs.androidx.navigation.runtime.ktx)
     ksp(libs.lightnovelreader.compiler)
 
+    androidTestImplementation(libs.androidx.test.runner)
     testImplementation(libs.junit)
     testImplementation(libs.jsoup)
     // Tests run against the API exposed by the actual LightNovelReader 1.2.2 host.

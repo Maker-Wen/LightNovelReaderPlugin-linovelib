@@ -113,19 +113,7 @@ internal class LinovelibSearchDialog(private val context: Context) :
         val builder = AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
         val ui = builder.context
         fun dp(value: Int) = (value * ui.resources.displayMetrics.density + 0.5f).toInt()
-        val input = EditText(ui).apply {
-            hint = "输入 4 位字母或数字"
-            isSingleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            filters = arrayOf(InputFilter.LengthFilter(4))
-            imeOptions = EditorInfo.IME_ACTION_DONE
-            isSaveEnabled = false
-            if (Build.VERSION.SDK_INT >= 26) {
-                imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            }
-        }
+        val input = createSearchCodeInput(ui)
         val content = LinearLayout(ui).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -170,5 +158,18 @@ internal class LinovelibSearchDialog(private val context: Context) :
                     getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
                 }
             }
+    }
+}
+
+internal fun createSearchCodeInput(context: Context) = EditText(context).apply {
+    hint = "输入 4 位字母或数字"
+    isSingleLine = true
+    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    filters = arrayOf(InputFilter.LengthFilter(4))
+    imeOptions = EditorInfo.IME_ACTION_DONE
+    isSaveEnabled = false
+    if (Build.VERSION.SDK_INT >= 26) {
+        imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
     }
 }
