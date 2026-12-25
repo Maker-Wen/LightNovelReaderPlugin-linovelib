@@ -5,8 +5,9 @@ internal object LinovelibParagraphOrder {
     private const val MULTIPLIER = 9302L
     private const val INCREMENT = 49397L
     private const val MODULUS = 233280L
-    private const val CHAPTER_MULTIPLIER = 126L
-    private const val CHAPTER_INCREMENT = 232L
+    // Synced with bilinovel read script (0k7t7iag.js, chapterlog: ab-0079235808711881320c6862).
+    private const val CHAPTER_MULTIPLIER = 872L
+    private const val CHAPTER_INCREMENT = 255L
 
     fun <T> restore(chapterId: String, shuffled: List<T>): List<T> {
         if (shuffled.size <= FIXED_PARAGRAPHS) return shuffled

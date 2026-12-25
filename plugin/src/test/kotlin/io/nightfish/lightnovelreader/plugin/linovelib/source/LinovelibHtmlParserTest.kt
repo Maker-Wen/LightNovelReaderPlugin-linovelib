@@ -338,7 +338,7 @@ class LinovelibHtmlParserTest {
 
     @Test
     fun parseChapterContentRestoresBilinovelParagraphOrder() {
-        val shuffled = (0..19).toList() + listOf(22, 24, 25, 21, 29, 27, 20, 28, 23, 26)
+        val shuffled = (0..19).toList() + listOf(23, 21, 20, 27, 29, 26, 28, 24, 25, 22)
         val html = shuffled.joinToString(
             prefix = "<div id=\"acontent\">",
             postfix = "</div>"
@@ -354,6 +354,33 @@ class LinovelibHtmlParserTest {
             (0..29).map { ParsedContentBlock.Text("Paragraph $it") },
             chapter.blocks
         )
+    }
+
+    @Test
+    fun parseChapterContentRestoresParagraphOrderWithLeadingIllustration() {
+        val html = buildString {
+            append("""<div id="acontent"><img class="imagecontent" src="/illustration.jpg"><br>""")
+            for (index in 1..118) {
+                append("<p>P$index</p>")
+            }
+            append("</div>")
+        }
+
+        val chapter = parser.parseChapterContent(
+            chapterId = "169311",
+            html = html,
+            baseUrl = LinovelibUrls.chapter(LinovelibUrls.HOST, "3338", "169311")
+        )
+
+        assertTrue(chapter.blocks.first() is ParsedContentBlock.Image)
+        val texts = chapter.blocks.filterIsInstance<ParsedContentBlock.Text>().map { it.text }
+        assertEquals(118, texts.size)
+        listOf(
+            1 to 1, 2 to 2, 3 to 3, 19 to 19, 20 to 20,
+            21 to 79, 22 to 26, 23 to 63, 24 to 73, 25 to 47
+        ).forEach { (source, visible) ->
+            assertEquals("visible #$visible", "P$source", texts[visible - 1])
+        }
     }
 
     @Test
